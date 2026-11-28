@@ -1,5 +1,6 @@
 package app.vesper.desktop
 
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
@@ -35,6 +36,8 @@ fun main() {
             onPreviewKeyEvent = { it.key == Key.Escape && it.type == KeyEventType.KeyDown && handleDesktopBack() },
         ) {
             window.minimumSize = Dimension(800, 600)
+            // Alt-Tab and the title bar use the window's own icon, not the exe's; without this Windows shows Java's cup.
+            LaunchedEffect(Unit) { window.iconImage = javax.imageio.ImageIO.read(Thread.currentThread().contextClassLoader.getResource("vesper.png")) }
             PixelTheme { App(host, null, {}) }
         }
     }
