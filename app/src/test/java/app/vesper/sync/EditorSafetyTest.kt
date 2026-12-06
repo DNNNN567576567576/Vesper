@@ -237,7 +237,7 @@ class EditorSafetyTest {
         val (vm, id) = openIdea()
         until("signed in") { host.sync.ui.value.signedIn }
         host.sync.unlock("correct horse battery")
-        until("unlocked") { host.sync.ui.value.unlocked }
+        until("unlocked") { host.sync.ui.value.run { unlocked && working == null } } // syncNow is dropped while unlock is still finishing
         vm.onBody("typed, not saved yet")
         val before = SyncStore(platform.stateDir).state.lastSyncAt
         host.sync.syncNow()
