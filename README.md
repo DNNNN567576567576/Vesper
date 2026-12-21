@@ -22,15 +22,14 @@ Get both from the [latest release](../../releases/latest).
 
 Small brains inside it:
 
-- **Tasks:** one lantern per thing to do.
-- **Learn:** goals as moons circling the brain; a goal you haven't touched in a while slowly dims.
-- **Daily:** one candle per habit. Light it when done; all go dark again at midnight. Stats show how your days went.
-- **Bible:** a canvas of cards (people and things) joined by labelled lines, for family trees and stories. It also has a Bible reader: Genesis (KJV) is built in, and the Georgian text is your own copy, not bundled with the app.
+- **Tasks:** a pop-up card of lanterns, one per thing to do.
+- **Learn:** a pop-up tracker: mark the days you learned a goal and see them on a month grid; the goals you've left longest come first.
+- **Daily:** a pop-up of candles, one per habit. Light it when done; all go dark again at midnight. Stats show how your days went.
+- **Bible:** its own canvas of cards (people and things) joined by labelled lines, for family trees and stories. It also has a Bible reader: Genesis (KJV) is built in, and the Georgian text is your own copy, not bundled with the app.
 - **Vault heart** (Android): backup and restore.
 
 Tabs:
 
-- **Grimoire:** a private feed of text, photos and videos. It stays on the device it was made on and is not synced.
 - **Moons:** a moon-phase calendar. Open a day to see which Daily candles you lit, and fix past days if you need to.
 - **Alarms** (Android only): one-time or repeating, with a history of the ones that rang.
 - **Calc:** a small pixel calculator.

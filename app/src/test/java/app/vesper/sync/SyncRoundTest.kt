@@ -1,16 +1,22 @@
 package app.vesper.sync
 
+import app.vesper.data.note
+import app.vesper.data.editNote
+import app.vesper.data.deleteNote
+import app.vesper.data.snuffedTasks
+import app.vesper.data.snuffTask
+import app.vesper.data.deleteLobe
+import app.vesper.data.deleteBranch
+import app.vesper.data.moveBranch
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import app.vesper.data.AppDatabase
 import app.vesper.data.Branch
 import app.vesper.data.Goal
-import app.vesper.data.Step
 import app.vesper.data.Idea
 import app.vesper.data.Lobe
 import app.vesper.data.Note
-import app.vesper.data.Plan
 import app.vesper.data.SYNC_TRIGGERS_CALLBACK
 import app.vesper.data.Task
 import androidx.room.immediateTransaction
@@ -110,9 +116,8 @@ class SyncRoundTest {
         a.db.noteDao().insert(Note(title = "page", content = "p", parentId = parent))
         val lobe = a.db.brainDao().insertLobe(Lobe(name = "Work", colorIndex = 1, slot = 2))
         a.db.brainDao().insertIdea(Idea(lobeId = lobe, title = "idea", body = "b", noteId = parent))
-        val task = a.db.taskDao().insert(Task(text = "t"))
-        a.db.taskDao().snuff(task, 123)
-        a.db.moonsDao().insertPlan(Plan(day = 20000, text = "plan", done = true))
+        val task = a.db.syncDao().insert(Task(text = "t"))
+        a.db.snuffTask(task, 123)
 
         converge(a, b)
 
@@ -122,8 +127,7 @@ class SyncRoundTest {
         val idea = b.db.syncDao().ideas().single()
         assertEquals(scroll.id, idea.noteId)
         assertEquals(b.db.syncDao().lobes().single().id, idea.lobeId)
-        assertEquals(123L, b.db.taskDao().observeSnuffed().first().single().snuffedAt)
-        assertTrue(b.db.syncDao().plans().single().done)
+        assertEquals(123L, b.db.snuffedTasks().single().snuffedAt)
         assertEquals(a.state(), b.state())
     }
 
@@ -150,9 +154,9 @@ class SyncRoundTest {
         val id = a.db.noteDao().insert(Note(title = "t", content = "base"))
         converge(a, b)
         val bid = b.notes().single().id
-        a.db.noteDao().updateText(id, "t", "edit A", 1)
+        a.db.editNote(id, "t", "edit A", 1)
         tick()
-        b.db.noteDao().updateText(bid, "t", "edit B", 2)
+        b.db.editNote(bid, "t", "edit B", 2)
         converge(a, b)
         assertEquals(setOf("edit A", "edit B"), a.notes().map { it.content }.toSet())
         assertEquals(1, a.notes().count { it.title == "t (other copy)" })
@@ -164,9 +168,9 @@ class SyncRoundTest {
         val (a, b) = pair()
         val id = a.db.noteDao().insert(Note(title = "t", content = "base"))
         converge(a, b)
-        b.db.noteDao().updateText(b.notes().single().id, "t", "offline on B", 2); tick()
+        b.db.editNote(b.notes().single().id, "t", "offline on B", 2); tick()
         a.sync(); tick() // A's last sync is now later than B's edit
-        a.db.noteDao().updateText(id, "t", "later on A", 1); tick()
+        a.db.editNote(id, "t", "later on A", 1); tick()
         b.sync() // B sees nothing new from A and pushes its edit
         a.sync()
         converge(a, b)
@@ -183,8 +187,8 @@ class SyncRoundTest {
         converge(a, b)
         assertEquals(2, b.db.syncDao().ideas().size)
         tick()
-        a.db.noteDao().delete(parent)
-        a.db.brainDao().deleteLobe(lobe)
+        a.db.deleteNote(parent)
+        a.db.deleteLobe(lobe)
         converge(a, b)
         assertTrue(b.notes().isEmpty())
         assertTrue(b.db.syncDao().lobes().isEmpty())
@@ -197,8 +201,8 @@ class SyncRoundTest {
         val (a, b) = pair()
         val id = a.db.noteDao().insert(Note(title = "t", content = "base"))
         converge(a, b)
-        b.db.noteDao().updateText(b.notes().single().id, "t", "offline on B", 2); tick()
-        a.db.noteDao().delete(id); tick()
+        b.db.editNote(b.notes().single().id, "t", "offline on B", 2); tick()
+        a.db.deleteNote(id); tick()
         a.sync()
         b.sync()
         assertEquals("offline on B", b.notes().single().content)
@@ -211,21 +215,11 @@ class SyncRoundTest {
         val (a, b) = pair()
         b.db.noteDao().insert(Note(title = "t", content = "made on B"))
         b.sync(); a.sync(); tick()
-        a.db.noteDao().delete(a.notes().single().id); tick()
+        a.db.deleteNote(a.notes().single().id); tick()
         a.sync(); b.sync()
         converge(a, b)
         assertTrue(a.notes().isEmpty())
         assertTrue(b.notes().isEmpty())
-    }
-
-    @Test fun bothEditedThePlanTextKeepsTheLoser() = test {
-        val (a, b) = pair()
-        val id = a.db.moonsDao().insertPlan(Plan(day = 20000, text = "base"))
-        converge(a, b)
-        a.db.moonsDao().setPlanText(id, "edit A"); tick()
-        b.db.moonsDao().setPlanText(b.db.syncDao().plans().single().id, "edit B")
-        converge(a, b)
-        assertEquals(setOf("edit B", "edit A (other copy)"), a.db.syncDao().plans().map { it.text }.toSet())
     }
 
     /** The "Kurumi update" report: typing on one device while the other echoes each older version back must make no copy. */
@@ -234,13 +228,11 @@ class SyncRoundTest {
         val lobe = a.db.brainDao().insertLobe(Lobe(name = "Tasks", colorIndex = 0, slot = 0))
         val idea = a.db.brainDao().insertIdea(Idea(lobeId = lobe, title = "Kurumi update", body = "v0"))
         val note = a.db.noteDao().insert(Note(title = "page", content = "v0"))
-        val plan = a.db.moonsDao().insertPlan(Plan(day = 20000, text = "v0"))
         converge(a, b)
         for (i in 1..6) {
             tick()
             a.db.brainDao().setIdeaFields(idea, "Kurumi update", "v$i", null, null, i.toLong())
-            a.db.noteDao().updateText(note, "page", "v$i", i.toLong())
-            a.db.moonsDao().setPlanText(plan, "v$i")
+            a.db.editNote(note, "page", "v$i", i.toLong())
             a.sync() // takes in b's echo of the previous version, then pushes this one
             b.sync()
         }
@@ -248,7 +240,6 @@ class SyncRoundTest {
         for (d in listOf(a, b)) {
             assertEquals(listOf("v6"), d.db.syncDao().ideas().map { it.body })
             assertEquals(listOf("v6"), d.notes().map { it.content })
-            assertEquals(listOf("v6"), d.db.syncDao().plans().map { it.text })
         }
     }
 
@@ -258,9 +249,9 @@ class SyncRoundTest {
         val id = a.db.noteDao().insert(Note(title = "t", content = "base"))
         converge(a, b)
         val bid = b.notes().single().id
-        b.db.noteDao().updateText(bid, "t", "edit B", 1)
+        b.db.editNote(bid, "t", "edit B", 1)
         tick()
-        a.db.noteDao().updateText(id, "t", "edit A", 2)
+        a.db.editNote(id, "t", "edit A", 2)
         a.sync()
         b.sync() // merges A's newer edit: B's text loses and B makes the copy itself
         a.sync()
@@ -270,18 +261,9 @@ class SyncRoundTest {
         assertEquals(a.state(), b.state())
     }
 
-    @Test fun onlyOneSideTickingAPlanMakesNoCopy() = test {
-        val (a, b) = pair()
-        a.db.moonsDao().insertPlan(Plan(day = 20000, text = "base"))
-        converge(a, b)
-        b.db.moonsDao().setPlanDone(b.db.syncDao().plans().single().id, true)
-        converge(a, b)
-        assertTrue(a.db.syncDao().plans().single().done)
-    }
-
     /** A backup put in place: the rows it held, nothing else, then what duringRestore does to the sync state. */
     private suspend fun Device.restore(rows: List<Note>) {
-        notes().forEach { db.noteDao().delete(it.id) }
+        notes().forEach { db.deleteNote(it.id) }
         db.syncDao().clearTombstones()
         rows.forEach { db.syncDao().insert(it.copy(id = 0)) }
         store.state = store.state.afterRestore()
@@ -292,7 +274,7 @@ class SyncRoundTest {
         a.db.noteDao().insert(Note(title = "wanted", content = "dear"))
         converge(a, b)
         val backup = a.notes(); tick()
-        a.db.noteDao().delete(a.notes().single().id)
+        a.db.deleteNote(a.notes().single().id)
         converge(a, b)
         assertTrue(b.notes().isEmpty())
         a.restore(backup)
@@ -306,7 +288,7 @@ class SyncRoundTest {
         a.db.noteDao().insert(Note(title = "t", content = "old"))
         converge(a, b)
         val backup = a.notes(); tick()
-        b.db.noteDao().updateText(b.notes().single().id, "t", "newer", 2)
+        b.db.editNote(b.notes().single().id, "t", "newer", 2)
         b.db.noteDao().insert(Note(title = "made after the backup", content = ""))
         converge(a, b)
         a.restore(backup)
@@ -367,7 +349,7 @@ class SyncRoundTest {
         val lobe = a.db.brainDao().insertLobe(Lobe(name = "Work", colorIndex = 1, slot = 2))
         a.db.brainDao().insertIdea(Idea(lobeId = lobe, title = "i", body = "", uid = "idea"))
         converge(a, b)
-        a.db.brainDao().deleteLobe(lobe); tick()
+        a.db.deleteLobe(lobe); tick()
         b.db.brainDao().setIdeaFields(b.db.syncDao().ideas().single().id, "edited", "", null, null, 2)
         converge(a, b)
         assertEquals("edited", a.db.syncDao().ideas().single().title)
@@ -379,8 +361,8 @@ class SyncRoundTest {
         val (a, b) = pair()
         val id = a.db.noteDao().insert(Note(title = "t", content = "base"))
         converge(a, b)
-        a.db.noteDao().delete(id); tick()
-        b.db.noteDao().updateText(b.notes().single().id, "t", "still wanted", 2)
+        a.db.deleteNote(id); tick()
+        b.db.editNote(b.notes().single().id, "t", "still wanted", 2)
         converge(a, b)
         assertEquals("still wanted", a.notes().single().content)
         assertTrue(a.db.syncDao().tombstones().isEmpty())
@@ -451,7 +433,7 @@ class SyncRoundTest {
             lobes = listOf(SyncLobe("L", 9, "x", 0, 0)),
             ideas = listOf(SyncIdea("i", 9, "L", "", "", null, 9)),
             tasks = listOf(SyncTask("t", 9, "boom")),
-            tombstones = listOf(SyncTomb("notes", a.db.noteDao().get(keep)!!.uid, Long.MAX_VALUE)),
+            tombstones = listOf(SyncTomb("notes", a.db.note(keep)!!.uid, Long.MAX_VALUE)),
         )
         assertTrue(runCatching { a.db.mergeIn(remote, a.store.state.deviceId, emptyMap()) }.isFailure)
         assertEquals(before, a.state())
@@ -488,7 +470,7 @@ class SyncRoundTest {
 
     private suspend fun Device.seedWeb(): Long {
         val lobe = db.brainDao().insertLobe(Lobe(name = "Religion", colorIndex = 1, slot = 0, uid = "L"))
-        val read = db.brainDao().insertBranch(Branch(lobeId = lobe, name = "Read", uid = "read"))
+        val read = db.syncDao().insert(Branch(lobeId = lobe, name = "Read", uid = "read"))
         db.brainDao().insertIdea(Idea(lobeId = lobe, title = "Gita", body = "chapter 2", uid = "gita", branchId = read, link = "example.org/gita", done = true))
         db.brainDao().insertIdea(Idea(lobeId = lobe, title = "loose", body = "", uid = "loose"))
         return read
@@ -509,7 +491,7 @@ class SyncRoundTest {
         val (a, b) = pair()
         val read = a.seedWeb()
         converge(a, b)
-        a.db.brainDao().deleteBranch(read)
+        a.db.deleteBranch(read)
         converge(a, b)
         assertTrue(b.db.syncDao().branches().isEmpty())
         assertNull(b.db.syncDao().ideas().single { it.uid == "gita" }.branchId)
@@ -521,7 +503,7 @@ class SyncRoundTest {
         val (a, b) = pair()
         val read = a.seedWeb()
         converge(a, b)
-        a.db.brainDao().deleteBranch(read); tick()
+        a.db.deleteBranch(read); tick()
         val loose = b.db.syncDao().ideas().single { it.uid == "loose" }
         b.db.brainDao().setIdeaFields(loose.id, "moved", "", null, b.db.syncDao().branches().single().id, 5)
         converge(a, b)
@@ -535,7 +517,7 @@ class SyncRoundTest {
         val (a, b) = pair()
         a.seedWeb()
         val code = a.db.brainDao().insertLobe(Lobe(name = "Coding", colorIndex = 2, slot = 3, uid = "C"))
-        val vesper = a.db.brainDao().insertBranch(Branch(lobeId = code, name = "Vesper", uid = "vesper"))
+        val vesper = a.db.syncDao().insert(Branch(lobeId = code, name = "Vesper", uid = "vesper"))
         converge(a, b); tick()
         val gita = a.db.syncDao().ideas().single { it.uid == "gita" }
         a.db.brainDao().moveIdea(gita.id, code, vesper, System.currentTimeMillis())
@@ -553,7 +535,7 @@ class SyncRoundTest {
     }
     private suspend fun Device.seedGroupOf3(): Pair<Long, Long> {
         val code = db.brainDao().insertLobe(Lobe(name = "Coding", colorIndex = 2, slot = 3, uid = "C"))
-        val read = db.brainDao().insertBranch(Branch(lobeId = db.syncDao().lobes().single { it.uid == "L" }.id, name = "Shelf", uid = "shelf"))
+        val read = db.syncDao().insert(Branch(lobeId = db.syncDao().lobes().single { it.uid == "L" }.id, name = "Shelf", uid = "shelf"))
         val home = db.syncDao().lobes().single { it.uid == "L" }.id
         repeat(3) { db.brainDao().insertIdea(Idea(lobeId = home, title = "n$it", body = "b$it", uid = "n$it", branchId = read)) }
         return read to code
@@ -568,8 +550,7 @@ class SyncRoundTest {
         a.seedWeb()
         val (shelf, code) = a.seedGroupOf3()
         converge(a, b); tick()
-        a.db.brainDao().moveBranch(shelf, code)
-        a.db.brainDao().moveBranchIdeas(shelf, code, System.currentTimeMillis())
+        a.db.moveBranch(shelf, code, System.currentTimeMillis())
         converge(a, b)
         assertEquals(mapOf("n0" to ("C" to "shelf"), "n1" to ("C" to "shelf"), "n2" to ("C" to "shelf")), b.landed())
         assertEquals(1, b.db.syncDao().branches().count { it.uid == "shelf" })
@@ -582,8 +563,7 @@ class SyncRoundTest {
         a.seedWeb()
         val (shelf, code) = a.seedGroupOf3()
         converge(a, b); tick()
-        a.db.brainDao().moveBranch(shelf, code)
-        a.db.brainDao().moveBranchIdeas(shelf, code, System.currentTimeMillis()); tick()
+        a.db.moveBranch(shelf, code, System.currentTimeMillis()); tick()
         val n1 = b.db.syncDao().ideas().single { it.uid == "n1" } // B still sees the old lobe and edits later than the move
         b.db.brainDao().setIdeaFields(n1.id, "n1 edited", "b1", null, n1.branchId, System.currentTimeMillis())
         converge(a, b)
@@ -600,7 +580,7 @@ class SyncRoundTest {
         val (a, b) = pair()
         a.seedWeb()
         converge(a, b)
-        a.db.brainDao().deleteLobe(a.db.syncDao().lobes().single().id)
+        a.db.deleteLobe(a.db.syncDao().lobes().single().id)
         converge(a, b)
         assertTrue(b.db.syncDao().branches().isEmpty() && b.db.syncDao().ideas().isEmpty() && b.db.syncDao().lobes().isEmpty())
     }
@@ -703,11 +683,11 @@ class SyncRoundTest {
             val lobes = d.db.syncDao().lobes()
             when (rng.nextInt(7)) {
                 0, 1 -> d.db.noteDao().insert(Note(title = "n$i", content = "c$i", parentId = notes.filter { it.parentId == null }.randomOrNull(rng.asKotlin())?.id))
-                2 -> notes.randomOrNull(rng.asKotlin())?.let { d.db.noteDao().updateText(it.id, it.title, "edit$i", 1) }
-                3 -> notes.randomOrNull(rng.asKotlin())?.let { d.db.noteDao().delete(it.id) }
+                2 -> notes.randomOrNull(rng.asKotlin())?.let { d.db.editNote(it.id, it.title, "edit$i", 1) }
+                3 -> notes.randomOrNull(rng.asKotlin())?.let { d.db.deleteNote(it.id) }
                 4 -> d.db.brainDao().insertLobe(Lobe(name = "l$i", colorIndex = 0, slot = i))
                 5 -> lobes.randomOrNull(rng.asKotlin())?.let { d.db.brainDao().insertIdea(Idea(lobeId = it.id, title = "i$i", body = "")) }
-                6 -> lobes.randomOrNull(rng.asKotlin())?.let { d.db.brainDao().deleteLobe(it.id) }
+                6 -> lobes.randomOrNull(rng.asKotlin())?.let { d.db.deleteLobe(it.id) }
             }
             tick()
             if (i % 7 == 0) d.sync()
@@ -717,52 +697,31 @@ class SyncRoundTest {
         assertEquals(a.state(), b.state())
     }
 
-    private suspend fun Device.seedLearn(): Long {
-        val g = db.learnDao().insertGoal(Goal(name = "Panduri", uid = "G"))
-        db.learnDao().insertStep(Step(goalId = g, title = "Suliko", note = "slow", day = 20000, position = 0, uid = "s1"))
-        db.learnDao().insertStep(Step(goalId = g, title = "Chords", done = true, position = 1, uid = "s2"))
-        return g
-    }
+    private suspend fun Device.seedLearn(): Long = db.learnDao().insertGoal(Goal(name = "Panduri", uid = "G"))
 
-    @Test fun goalsAndStepsTravel() = test {
+    @Test fun goalsTravel() = test {
         val (a, b) = pair()
         a.seedLearn()
         converge(a, b)
         val g = b.db.syncDao().goals().single()
         assertEquals("Panduri", g.name)
-        val steps = b.db.syncDao().steps().sortedBy { it.position }
-        assertEquals(listOf("Suliko", "Chords"), steps.map { it.title })
-        assertTrue(steps.all { it.goalId == g.id })
-        assertEquals(Triple("slow", 20000L, false), Triple(steps[0].note, steps[0].day, steps[0].done))
-        assertTrue(steps[1].done)
         // edits travel back
         tick()
-        b.db.learnDao().setStepDone(steps[0].id, true, 9)
+        b.db.learnDao().renameGoal(g.id, "Panduri lessons", 9)
         converge(a, b)
-        assertTrue(a.db.syncDao().steps().single { it.uid == "s1" }.done)
+        assertEquals("Panduri lessons", a.db.syncDao().goals().single().name)
         assertEquals(a.state(), b.state())
     }
 
-    @Test fun aDeletedGoalAndItsStepsGoEverywhere() = test {
+    @Test fun aDeletedGoalGoesEverywhere() = test {
         val (a, b) = pair()
         val g = a.seedLearn()
         converge(a, b)
         tick()
-        a.db.learnDao().deleteGoal(g) // cascades its steps, the triggers tombstone all three
+        a.db.learnDao().deleteGoal(g)
         converge(a, b)
-        assertTrue(b.db.syncDao().goals().isEmpty() && b.db.syncDao().steps().isEmpty())
-        assertEquals(setOf("goals:G", "steps:s1", "steps:s2"), b.db.syncDao().tombstones().map { "${it.tbl}:${it.uid}" }.toSet())
-        assertEquals(a.state(), b.state())
-    }
-
-    @Test fun aDeletedStepGoesEverywhere() = test {
-        val (a, b) = pair()
-        a.seedLearn()
-        converge(a, b)
-        tick()
-        a.db.learnDao().deleteStep(a.db.syncDao().steps().single { it.uid == "s2" }.id)
-        converge(a, b)
-        assertEquals(listOf("s1"), b.db.syncDao().steps().map { it.uid })
+        assertTrue(b.db.syncDao().goals().isEmpty())
+        assertEquals(setOf("goals:G"), b.db.syncDao().tombstones().map { "${it.tbl}:${it.uid}" }.toSet())
         assertEquals(a.state(), b.state())
     }
 
@@ -774,19 +733,18 @@ class SyncRoundTest {
         val e = assertThrows(SyncException::class.java) { runBlocking { a.sync() } }
         assertTrue(e.message!!, e.message!!.contains("older Vesper"))
         assertEquals("Work", a.db.syncDao().lobes().single().name)
-        assertEquals(2, a.db.syncDao().steps().size)
         assertEquals("Panduri", a.db.syncDao().goals().single().name)
-        assertTrue(a.ownFile().contains("\"v\":$SNAPSHOT_VERSION") && a.ownFile().contains("Suliko")) // pushed anyway
+        assertTrue(a.ownFile().contains("\"v\":$SNAPSHOT_VERSION") && a.ownFile().contains("Panduri")) // pushed anyway
     }
 
     /** What a version 2 or 3 build does with our file: its validate() stops at the number before merging or pushing anything. */
-    @Test fun aVersion7FileCarriesItsNumberForOlderBuilds() = test {
+    @Test fun aVersion9FileCarriesItsNumberForOlderBuilds() = test {
         val (a, _) = pair()
         a.seedLearn()
         a.sync()
         val file = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }.decodeFromString(Snapshot.serializer(), a.ownFile())
-        assertEquals(7, file.v)
-        assertTrue(file.v > 6) // a v6 build's validate() throws "newer Vesper" on exactly this, before it merges or uploads
+        assertEquals(9, file.v)
+        assertTrue(file.v > 8) // an 8 build's validate() throws "newer Vesper" on exactly this, before it merges or uploads
     }
 
     private fun java.util.Random.asKotlin() = kotlin.random.Random(nextLong())
@@ -946,6 +904,38 @@ class SyncRoundTest {
         // a day still to come is refused and writes nothing
         assertEquals(false, a.setOn("read", true, today.plusDays(1)))
         assertEquals(2, a.db.syncDao().dailyLog().size)
+    }
+
+    // ---- 3.6.0 the learn tracker: a goal learned on a day, one row per goal and day, synced; deleting the goal takes its days ----
+
+    private suspend fun Device.learn(goal: String, done: Boolean, day: java.time.LocalDate) =
+        app.vesper.setGoalLearnedOn(db, db.syncDao().goals().single { it.name == goal }, done, day, today)
+    private suspend fun Device.learnLog() = db.syncDao().goalLog().sortedBy { it.uid }.map { "${it.uid}=${it.done}" }
+
+    @Test fun goalDaysTravelAsOneRowAndGoWithTheirGoal() = test {
+        val (a, b) = pair()
+        a.db.learnDao().insertGoal(app.vesper.data.Goal(name = "Panduri", uid = "g1"))
+        a.db.learnDao().insertGoal(app.vesper.data.Goal(name = "Spanish", uid = "g2", position = 1))
+        converge(a, b)
+        assertEquals(true, a.learn("Panduri", true, today)); tick()
+        assertEquals("a day still to come is refused", false, a.learn("Panduri", true, today.plusDays(1)))
+        b.learn("Panduri", true, today.minusDays(2)); tick(); b.learn("Spanish", true, today); tick()
+        val stamps = a.db.syncDao().goalLog().map { it.syncAt }
+        a.learn("Panduri", true, today) // already learned: nothing written
+        assertEquals(stamps, a.db.syncDao().goalLog().map { it.syncAt })
+        converge(a, b)
+        assertEquals(listOf("g1@2026-11-22=true", "g1@2026-11-24=true", "g2@2026-11-24=true"), a.learnLog())
+        assertEquals(a.learnLog(), b.learnLog())
+        b.learn("Panduri", false, today) // un-marking is an update, not a delete
+        converge(a, b)
+        assertEquals(listOf("g1@2026-11-22=true", "g1@2026-11-24=false", "g2@2026-11-24=true"), a.learnLog())
+
+        val id = a.db.syncDao().goals().single { it.name == "Panduri" }.id
+        a.db.useWriterConnection { c -> c.immediateTransaction { a.db.learnDao().deleteLogOf(id); a.db.learnDao().deleteGoal(id) } }
+        converge(a, b)
+        assertEquals(listOf("g2@2026-11-24=true"), b.learnLog())
+        assertEquals(listOf("Spanish"), b.db.syncDao().goals().map { it.name })
+        assertEquals(a.state(), b.state())
     }
 
     @Test fun twoDevicesEditingTheSamePastDayEndWithOneRow() = test {

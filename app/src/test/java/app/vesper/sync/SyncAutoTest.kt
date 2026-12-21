@@ -1,5 +1,7 @@
 package app.vesper.sync
 
+import app.vesper.data.editNote
+import app.vesper.data.deleteNote
 import android.content.Context
 import androidx.compose.runtime.Composable
 import androidx.room.Room
@@ -178,10 +180,10 @@ class SyncAutoTest {
         val id = d.db.noteDao().insert(Note(title = "t", content = ""))
         val b = dao.observeChanges().first()
         Thread.sleep(3)
-        d.db.noteDao().updateText(id, "t", "x", 1)
+        d.db.editNote(id, "t", "x", 1)
         val c = dao.observeChanges().first()
         Thread.sleep(3)
-        d.db.noteDao().delete(id)
+        d.db.deleteNote(id)
         val e = dao.observeChanges().first()
         assertTrue(a < b && b < c && c != e)
     }

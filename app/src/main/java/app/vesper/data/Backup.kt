@@ -26,7 +26,7 @@ import java.util.zip.ZipOutputStream
  * Backup zip layout (FORMAT 1):
  *   manifest.json   {"app":"vesper","format":1,"dbVersion":5,"createdAt":<millis>,"appVersion":"1.4"}
  *   database.db     single-file SQLite copy of pixel-notebook.db (no -wal)
- *   shrine/<name>   every file in filesDir/shrine (Grimoire photos)
+ *   (shrine/<name> entries in backups from before 3.5.8 are accepted but ignored: the Grimoire is gone)
  */
 
 private const val FORMAT = 1
@@ -36,7 +36,7 @@ private const val SHRINE = "shrine"
 private const val NOT_BACKUP = "this isn't a vesper backup."
 private const val DAMAGED = "this backup is damaged."
 
-/** Writes everything (database + Grimoire photos) as one zip to [uri] (from ACTION_CREATE_DOCUMENT) and records [NotebookApp.lastBackupAt]. */
+/** Writes everything (the database) as one zip to [uri] (from ACTION_CREATE_DOCUMENT) and records [NotebookApp.lastBackupAt]. */
 suspend fun writeBackup(context: Context, uri: Uri) = withContext(Dispatchers.IO) {
     val app = context.applicationContext as NotebookApp
     try {
@@ -116,9 +116,6 @@ private suspend fun writeZip(app: NotebookApp, out: OutputStream) {
                 .put("appVersion", app.packageManager.getPackageInfo(app.packageName, 0).versionName ?: "")
             zip.putNextEntry(ZipEntry(MANIFEST)); zip.write(manifest.toString().toByteArray()); zip.closeEntry()
             zip.putNextEntry(ZipEntry(DB_ENTRY)); tmp.inputStream().use { it.copyTo(zip) }; zip.closeEntry()
-            File(app.filesDir, SHRINE).listFiles()?.filter { it.isFile }?.forEach { f ->
-                zip.putNextEntry(ZipEntry("$SHRINE/${f.name}")); f.inputStream().use { it.copyTo(zip) }; zip.closeEntry()
-            }
         }
     } finally {
         for (s in listOf("", "-wal", "-shm", "-journal")) File(tmp.path + s).delete()
@@ -157,8 +154,8 @@ private fun unzip(input: InputStream, dir: File) {
                 val ok = e.name == MANIFEST || e.name == DB_ENTRY ||
                     (photo != e.name && photo.isNotEmpty() && photo != "." && photo != ".." && '/' !in photo && '\\' !in photo)
                 if (!ok) throw BackupException(NOT_BACKUP)
+                if (e.name != MANIFEST && e.name != DB_ENTRY) continue // old Grimoire photo: valid, but not kept
                 val out = File(dir, e.name)
-                out.parentFile!!.mkdirs()
                 out.outputStream().use { zip.copyTo(it) }
             }
         }
@@ -193,20 +190,13 @@ private fun checkStaged(context: Context, dir: File) {
     if (File(dbFile.path + "-wal").exists()) throw BackupException(DAMAGED) // close() should have folded it in
 }
 
-/** Swaps the staged DB and photos in. Only call with the live DB closed. */
+/** Swaps the staged DB in. Only call with the live DB closed. */
 private fun install(context: Context, staging: File) {
     val db = context.getDatabasePath(NotebookApp.DB_NAME)
     db.parentFile!!.mkdirs()
     for (s in listOf("-wal", "-shm", "-journal")) File(db.path + s).delete()
     File(staging, DB_ENTRY + "-shm").delete()
     move(File(staging, DB_ENTRY), db)
-    val shrine = File(context.filesDir, SHRINE)
-    val old = File(context.filesDir, "$SHRINE-old")
-    old.deleteRecursively()
-    if (shrine.exists()) move(shrine, old)
-    val staged = File(staging, SHRINE)
-    if (staged.exists()) move(staged, shrine) else shrine.mkdirs()
-    old.deleteRecursively()
 }
 
 private fun move(from: File, to: File) {

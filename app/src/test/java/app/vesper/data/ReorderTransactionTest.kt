@@ -25,27 +25,27 @@ import org.robolectric.annotation.Config
 class ReorderTransactionTest {
     private val db = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext<Context>(), AppDatabase::class.java)
         .addCallback(SYNC_TRIGGERS_CALLBACK).build()
-    private val dao = db.noteDao()
+    private val dao = db.syncDao()
 
     private suspend fun move(ids: List<Long>, failAfter: Int = Int.MAX_VALUE) =
         db.useWriterConnection { c ->
             c.immediateTransaction {
                 ids.forEachIndexed { i, id ->
                     if (i == failAfter) error("boom")
-                    dao.setPosition(id, i)
+                    dao.update(dao.notes().single { it.id == id }.copy(position = i))
                 }
             }
         }
 
     @Test fun commitsAllAndRollsBackOnFailure() = runBlocking(Dispatchers.IO) {
         withTimeout(10_000) {
-            val ids = (1..3).map { dao.insert(Note(title = "n$it", content = "", position = 10 + it)) }
+            val ids = (1..3).map { db.noteDao().insert(Note(title = "n$it", content = "", position = 10 + it)) }
             move(ids.reversed())
-            assertEquals(listOf(2, 1, 0), ids.map { dao.get(it)!!.position })
+            assertEquals(listOf(2, 1, 0), ids.map { db.note(it)!!.position })
 
             val failed = runCatching { move(ids, failAfter = 2) }
             assertTrue(failed.isFailure)
-            assertEquals(listOf(2, 1, 0), ids.map { dao.get(it)!!.position }) // first two writes were rolled back
+            assertEquals(listOf(2, 1, 0), ids.map { db.note(it)!!.position }) // first two writes were rolled back
         }
         db.close()
     }

@@ -1,10 +1,7 @@
 package app.vesper.ui
 
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Canvas
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.Paint
 import org.junit.After
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -15,7 +12,7 @@ import org.robolectric.annotation.GraphicsMode
 import java.time.LocalDate
 
 /**
- * Golden hashes for the pixel renderers in Moons, Screens (sigil) and Shrine (burned paper).
+ * Golden hashes for the pixel renderers in Moons and Screens (sigil).
  * Expected values were captured from the pre-port android.graphics code (M2 part 2).
  * 2.5.14: sigilBack changed on purpose: the back button's ring dots (and its press ring) are purple only, no pink.
  */
@@ -75,38 +72,7 @@ class GraphicsPixelTest {
         check("sigilBlit215", blitScaled(p, 215), E["sigilBlit215"])
     }
 
-    @Test fun burnedPaper() {
-        for (seed in listOf(3, 77, 1234)) {
-            val pp = BurnedPaper.render(seed, 60, 36)
-            check("paper$seed", px(pp.bmp), E["paper$seed"])
-            check("scorch$seed", px(pp.scorch), E["scorch$seed"])
-            check("mask$seed", px(pp.mask), E["mask$seed"])
-            check("embers$seed", pp.ex + pp.ey + pp.eh2.map { it.toBits() }, E["embers$seed"])
-        }
-    }
-
-    @Test fun postCard() {
-        for (seed in listOf(3, 77)) {
-            val pp = BurnedPaper.render(seed, 60, 36)
-            val paints = PaperPaints()
-            val behind = card(200, 120) { paints.drawBehind(it, pp, 60, 36, 3, 5f) }
-            check("cardBehind$seed", behind, E["cardBehind$seed"])
-            for ((j, t) in listOf(1.7f, 4.1f).withIndex()) {
-                val front = card(200, 120, fill = 0xFF336699.toInt()) { paints.drawFront(it, pp, 60, 36, 3, t) }
-                check("cardFront$seed/$j", front, E["cardFront$seed/$j"])
-            }
-        }
-    }
-
     // ---- target-surface helpers: the only part that differs between the android.graphics and Compose versions ----
-
-    private fun card(w: Int, h: Int, fill: Int = 0, draw: (Canvas) -> Unit): IntArray {
-        val img = ImageBitmap(w, h)
-        val cv = Canvas(img)
-        if (fill != 0) cv.drawRect(0f, 0f, w.toFloat(), h.toFloat(), Paint().apply { color = Color(fill); blendMode = BlendMode.Src })
-        draw(cv)
-        return px(img)
-    }
 
     private fun blitScaled(p: Pix, size: Int): IntArray {
         val img = ImageBitmap(size, size)
@@ -114,28 +80,15 @@ class GraphicsPixelTest {
         return px(img)
     }
 
-    private operator fun IntArray.plus(f: List<Int>) = this.toList().plus(f).toIntArray()
 
     companion object {
         // Recorded on the old android.graphics code.
         val E: Map<String, Int> = mapOf(
             "backdrop0" to -337964521,
             "backdrop1" to 2010799375,
-            "cardBehind3" to -1263291550,
-            "cardBehind77" to 1369065320,
-            "cardFront3/0" to 812448584,
-            "cardFront3/1" to -1237966164,
-            "cardFront77/0" to 154454089,
-            "cardFront77/1" to 488894771,
             "cloud1" to 1931935413,
             "cloud2" to 1416066433,
             "cloud3" to 1847094619,
-            "embers1234" to 2081287220,
-            "embers3" to 782741617,
-            "embers77" to 1897071284,
-            "mask1234" to -950500830,
-            "mask3" to 534253699,
-            "mask77" to 813130004,
             "moon0/11" to -134767279,
             "moon0/12" to -1806243044,
             "moon0/56" to 707868866,
@@ -146,12 +99,6 @@ class GraphicsPixelTest {
             "moon2/12" to 1244981953,
             "moon2/56" to 1348461459,
             "moonViolet" to 1069679648,
-            "paper1234" to 1553940161,
-            "paper3" to 1383095980,
-            "paper77" to 1645454144,
-            "scorch1234" to -1164893181,
-            "scorch3" to 949875924,
-            "scorch77" to -1088830581,
             "sigilBack" to -870467572,
             "sigilBlit215" to 1652359648,
             "sigilPlus" to 2112567514,

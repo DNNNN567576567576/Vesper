@@ -63,8 +63,8 @@ class TabsAndDayTest {
     }
 
     @Test fun alarmsTabOnlyWhereAlarmsRing() {
-        assertEquals(listOf(AppTab.Brain, AppTab.Grimoire, AppTab.Moons, AppTab.Calc), navTabs(alarmsSupported = false))
-        assertEquals(listOf(AppTab.Brain, AppTab.Grimoire, AppTab.Moons, AppTab.Alarms, AppTab.Calc), navTabs(alarmsSupported = true))
+        assertEquals(listOf(AppTab.Brain, AppTab.Moons, AppTab.Calc), navTabs(alarmsSupported = false))
+        assertEquals(listOf(AppTab.Brain, AppTab.Moons, AppTab.Alarms, AppTab.Calc), navTabs(alarmsSupported = true))
     }
 
     @Test fun calcDisplayGroupsThousandsButNotDecimals() {

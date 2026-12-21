@@ -19,8 +19,8 @@ android {
         applicationId = "app.vesper"
         minSdk = 26
         targetSdk = 35
-        versionCode = 75
-        versionName = "3.5.7"
+        versionCode = 83
+        versionName = "3.8.0"
     }
 
     signingConfigs {

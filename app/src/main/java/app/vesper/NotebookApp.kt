@@ -16,8 +16,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
-import org.json.JSONArray
-import org.json.JSONObject
 import java.io.File
 
 class NotebookApp : Application(), VesperHost {
@@ -25,10 +23,6 @@ class NotebookApp : Application(), VesperHost {
         super.onCreate()
         AlarmKeys.ensureChannel(this)
         appScope.launch { try { alarms.rescheduleAll(afterGap = false) } catch (e: Exception) { Log.e("Vesper", "alarm reschedule", e) } }
-        // One-time safety net before the v3 -> v4 migration: runs before the lazy [db] is ever opened.
-        backupRawDatabaseOnce()
-        // Once the DB is open (and migrated), also dump the user's data as readable JSON.
-        appScope.launch { exportJsonOnce() }
         DailyOrder.load(settings) // before the widget first reads the Daily items
         // The home-screen Daily widget follows the Daily items: ticks here, sync, the midnight reset.
         appScope.launch {
@@ -63,7 +57,6 @@ class NotebookApp : Application(), VesperHost {
             override fun putBoolean(key: String, value: Boolean) = prefs.edit().putBoolean(key, value).apply()
         }
     }
-    override val shrineMedia: ShrineMedia by lazy { AndroidShrineMedia(this) }
     override val vault: Vault by lazy { AndroidVault(this) }
     override val alarms by lazy { AndroidAlarmScheduler(this) }
 
@@ -87,65 +80,6 @@ class NotebookApp : Application(), VesperHost {
         Log.e("Vesper", what, e)
         appScope.launch(Dispatchers.Main) {
             Toast.makeText(this@NotebookApp, "Could not $what", Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    // ---- One-time safety net (added with DB v3, re-armed for v4: folder backup-pre-v4). Failures are logged and never block the app. ----
-
-    private fun backupDir(): File? = getExternalFilesDir(null)?.let { File(it, "backup-pre-v4") }
-
-    /** Copies pixel-notebook.db (+ -wal / -shm) to external files `backup-pre-v4/`; writes DONE last. */
-    private fun backupRawDatabaseOnce() {
-        try {
-            val dir = backupDir() ?: return
-            val done = File(dir, "DONE")
-            if (done.exists()) return
-            val main = getDatabasePath(DB_NAME)
-            if (!main.exists()) return // fresh install: nothing to protect yet, retry next launch
-            dir.mkdirs()
-            for (suffix in listOf("", "-wal", "-shm")) {
-                val src = File(main.path + suffix)
-                if (src.exists()) src.copyTo(File(dir, src.name), overwrite = true)
-            }
-            done.writeText("ok")
-        } catch (e: Throwable) {
-            Log.e("Vesper", "pre-v4 backup failed", e)
-        }
-    }
-
-    /** Writes `backup-pre-v4/export.json` (notes, tasks, lobes, ideas, posts; all columns) if it is not there yet. */
-    private fun exportJsonOnce() {
-        try {
-            val dir = backupDir() ?: return
-            val out = File(dir, "export.json")
-            if (out.exists()) return
-            dir.mkdirs()
-            val sdb = db.openHelper.readableDatabase
-            val root = JSONObject()
-            for (table in listOf("notes", "tasks", "lobes", "ideas", "posts")) {
-                val rows = JSONArray()
-                sdb.query("SELECT * FROM $table").use { c ->
-                    while (c.moveToNext()) {
-                        val o = JSONObject()
-                        for (i in 0 until c.columnCount) {
-                            val v: Any? = when (c.getType(i)) {
-                                android.database.Cursor.FIELD_TYPE_INTEGER -> c.getLong(i)
-                                android.database.Cursor.FIELD_TYPE_FLOAT -> c.getDouble(i)
-                                android.database.Cursor.FIELD_TYPE_STRING -> c.getString(i)
-                                else -> null
-                            }
-                            o.put(c.getColumnName(i), v ?: JSONObject.NULL)
-                        }
-                        rows.put(o)
-                    }
-                }
-                root.put(table, rows)
-            }
-            val tmp = File(dir, "export.json.tmp")
-            tmp.writeText(root.toString(2))
-            tmp.renameTo(out)
-        } catch (e: Throwable) {
-            Log.e("Vesper", "json export failed", e)
         }
     }
 

@@ -1,85 +1,13 @@
 package app.vesper.ui
 
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.IntrinsicSize
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.Shadow
-import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.drawText
-import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
-import androidx.compose.ui.unit.Constraints
-import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
-import app.vesper.LearnViewModel
 import app.vesper.data.Goal
-import app.vesper.data.Step
-import app.vesper.res.Res
-import app.vesper.res.brain_main
-import org.jetbrains.compose.resources.imageResource
 import java.time.LocalDate
-import java.time.format.TextStyle as DateTextStyle
-import java.util.Locale
-import kotlin.math.ceil
 import kotlin.math.cos
-import kotlin.math.hypot
 import kotlin.math.max
-import kotlin.math.min
-import kotlin.math.roundToInt
 import kotlin.math.sin
 
 // The learn brain: goals (just names) as calm full moons round a small second brain.
@@ -100,10 +28,13 @@ internal const val LEARN_SCALE = 0.24f
 internal fun goalBrightness(touchedAt: Long, now: Long): Float =
     1f - 0.55f * (((now - touchedAt) / DAY_MS.toFloat() - 7f) / 21f).coerceIn(0f, 1f)
 
+/** When [goal] was last touched: its own last edit or the start of the last local day it was learned ([lastLearned]), whichever is later. */
+internal fun goalTouchedAt(goal: Goal, lastLearned: LocalDate?, zone: java.time.ZoneId = java.time.ZoneId.systemDefault()): Long =
+    maxOf(goal.updatedAt, lastLearned?.let { app.vesper.dayStart(it, zone) } ?: Long.MIN_VALUE)
+
 private const val LEARN_BRAIN_R = 17.5f // the dotted ring, the moons' orbit (16) and a moon's dot
 internal const val LEARN_LABEL_W = 48f // dp: "learn" at 18sp with its glow
 internal const val LEARN_LABEL_H = 24f // dp
-internal const val NAME_CHAR_DP = 11f // dp per letter of a 20sp name, a sub brain's or the vault's
 
 /** The learn brain with its orbit (l, t, r, b, world) at [p]. */
 internal fun learnBrainBox(p: Offset) = floatArrayOf(p.x - LEARN_BRAIN_R, p.y - LEARN_BRAIN_R, p.x + LEARN_BRAIN_R, p.y + LEARN_BRAIN_R)
@@ -124,7 +55,7 @@ internal val DAILY_AT = RESERVED_AT[0]
 internal val BIBLE_AT = RESERVED_AT[1]
 
 // ---------------------------------------------------------------------------------------------
-// The learn view: the learn brain with its goals circling it
+// Art: the goal moon
 // ---------------------------------------------------------------------------------------------
 
 /**

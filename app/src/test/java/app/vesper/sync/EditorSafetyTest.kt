@@ -1,5 +1,7 @@
 package app.vesper.sync
 
+import app.vesper.data.deleteLobe
+import app.vesper.data.deleteBranch
 import android.content.Context
 import android.os.Looper
 import androidx.room.Room
@@ -7,7 +9,6 @@ import androidx.test.core.app.ApplicationProvider
 import app.vesper.BrainViewModel
 import app.vesper.IdeaEditorViewModel
 import app.vesper.Settings
-import app.vesper.ShrineMedia
 import app.vesper.Vault
 import app.vesper.VesperHost
 import app.vesper.data.AppDatabase
@@ -51,7 +52,6 @@ class EditorSafetyTest {
             override val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
             override fun reportError(what: String, e: Throwable) { throw AssertionError("could not $what", e) }
             override val settings: Settings get() = error("unused")
-            override val shrineMedia: ShrineMedia get() = error("unused")
             override val vault: Vault get() = error("unused")
             override val sync by lazy { SyncManager(db, appScope, platform, ::reportError, { drive }) }
         }
@@ -90,7 +90,7 @@ class EditorSafetyTest {
         val vm = BrainViewModel(host)
         val l = lobe()
         val held = heldIdea(l)
-        val group = io { host.db.brainDao().insertBranch(Branch(lobeId = l, name = "Read")) }
+        val group = io { host.db.syncDao().insert(Branch(lobeId = l, name = "Read")) }
         vm.saveIdea(held, "held", " new note ", " example.org ", group).done()
         val row = io { rows.ideas() }.single()
         assertEquals(listOf("new note", "example.org"), listOf(row.body, row.link))
@@ -101,8 +101,8 @@ class EditorSafetyTest {
         val vm = BrainViewModel(host)
         val l = lobe()
         val held = heldIdea(l)
-        val group = io { host.db.brainDao().insertBranch(Branch(lobeId = l, name = "Read")) }
-        io { host.db.brainDao().deleteBranch(group) }
+        val group = io { host.db.syncDao().insert(Branch(lobeId = l, name = "Read")) }
+        io { host.db.deleteBranch(group) }
         vm.saveIdea(held, "held", held.body, "x", group).done()
         val row = io { rows.ideas() }.single()
         assertNull(row.branchId)
@@ -121,9 +121,9 @@ class EditorSafetyTest {
         val vm = BrainViewModel(host)
         val l = lobe()
         val held = heldIdea(l)
-        val group = io { host.db.brainDao().insertBranch(Branch(lobeId = l, name = "Read")) }
+        val group = io { host.db.syncDao().insert(Branch(lobeId = l, name = "Read")) }
         vm.saveIdea(held, "held", held.body, null, group).done()
-        io { host.db.brainDao().deleteBranch(group) }
+        io { host.db.deleteBranch(group) }
         val row = io { rows.ideas() }.single()
         assertEquals("held" to null, row.title to row.branchId)
     }
@@ -153,7 +153,7 @@ class EditorSafetyTest {
         vm.saveIdea(held, "still wanted").done()
         assertEquals("still wanted", io { rows.ideas() }.single().title)
         val again = io { rows.ideas() }.single()
-        io { host.db.brainDao().deleteLobe(l) }
+        io { host.db.deleteLobe(l) }
         vm.saveIdea(again, "really wanted").done()
         assertEquals("really wanted", io { rows.notes() }.single().title)
     }
@@ -216,7 +216,7 @@ class EditorSafetyTest {
 
     @Test fun aNewPageStaysUnwrittenWhileBlankAndLandsInItsGroupOnceWritten() {
         val l = lobe()
-        val group = io { host.db.brainDao().insertBranch(Branch(lobeId = l, name = "Read")) }
+        val group = io { host.db.syncDao().insert(Branch(lobeId = l, name = "Read")) }
         val vm = IdeaEditorViewModel(host, null, l, group)
         vm.flush().done()
         assertEquals(0, io { rows.ideas() }.size)
@@ -264,7 +264,7 @@ class EditorSafetyTest {
         val (vm, id) = openIdea()
         val brain = host.db.brainDao()
         val other = io { brain.insertLobe(Lobe(name = "Coding", colorIndex = 2, slot = 5)) }
-        val group = io { brain.insertBranch(Branch(lobeId = other, name = "Vesper")) }
+        val group = io { host.db.syncDao().insert(Branch(lobeId = other, name = "Vesper")) }
         val before = io { rows.ideas().single { it.id == id } }
         vm.onBody("typed just now") // not saved yet: the move must carry it
         Thread.sleep(3)
@@ -282,7 +282,7 @@ class EditorSafetyTest {
         val (vm, id) = openIdea()
         val brain = host.db.brainDao()
         val other = io { brain.insertLobe(Lobe(name = "Coding", colorIndex = 2, slot = 5)) }
-        val foreign = io { brain.insertBranch(Branch(lobeId = vm.lobeId, name = "Stays")) }
+        val foreign = io { host.db.syncDao().insert(Branch(lobeId = vm.lobeId, name = "Stays")) }
         val home = vm.lobeId
         assertNull(move(vm, other, foreign))
         assertNull(move(vm, 9999L, null))

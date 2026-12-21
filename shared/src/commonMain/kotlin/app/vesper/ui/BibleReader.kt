@@ -109,8 +109,6 @@ internal fun firstKeyed(texts: List<String>, spans: (String) -> Map<IntRange, St
     return texts.map { t -> spans(t).filter { seen.add(it.value) }.keys }
 }
 
-internal fun firstSpans(texts: List<String>, names: Set<String>): List<Set<IntRange>> = firstKeyed(texts) { enNameSpans(it, names) }
-
 /** KJV spellings that differ from the card name. */
 private val BIBLE_ALIAS = mapOf("Eva" to "Eve")
 

@@ -62,7 +62,7 @@ class SyncTriggersTest {
         execSQL("UPDATE notes SET title = 'stale', syncAt = 1000 WHERE id = 101")
         assertEquals(future + 2, long("SELECT syncAt FROM notes WHERE id = 101"))
 
-        // deleting a main scroll with its pages tombstones every page (one statement, as NoteDao.delete)
+        // deleting a note with its pages in one statement tombstones every page
         execSQL("INSERT INTO notes (id, title, content, updatedAt, position, parentId, uid) VALUES (102, 'page', 'x', 1, 0, 101, 'page-uid')")
         execSQL("DELETE FROM notes WHERE id = 101 OR parentId = 101")
         assertEquals(setOf("notes:remote-1", "notes:page-uid"), tombstones())
@@ -76,21 +76,21 @@ class SyncTriggersTest {
         assertEquals(0, long("SELECT COUNT(*) FROM ideas WHERE lobeId = 50"))
         assertTrue(tombstones().containsAll(setOf("lobes:lobe-uid", "ideas:idea-1", "ideas:idea-2")))
 
-        // tasks and plans are wired too
+        // tasks and goals are wired too
         execSQL("INSERT INTO tasks (id, text, uid) VALUES (70, 't', 'task-uid')")
         execSQL("UPDATE tasks SET snuffedAt = 5 WHERE id = 70")
         assertTrue(long("SELECT syncAt FROM tasks WHERE id = 70") >= before - 1)
         execSQL("DELETE FROM tasks WHERE id = 70")
-        execSQL("INSERT INTO plans (id, day, text, done, createdAt) VALUES (80, 20000, 'p', 0, 1)")
-        val planUid = str("SELECT uid FROM plans WHERE id = 80")
-        execSQL("DELETE FROM plans WHERE id = 80")
-        assertTrue(tombstones().containsAll(setOf("tasks:task-uid", "plans:$planUid")))
+        execSQL("INSERT INTO goals (id, name, position, createdAt, updatedAt) VALUES (80, 'g', 0, 1, 1)")
+        val goalUid = str("SELECT uid FROM goals WHERE id = 80")
+        execSQL("DELETE FROM goals WHERE id = 80")
+        assertTrue(tombstones().containsAll(setOf("tasks:task-uid", "goals:$goalUid")))
     }
 
     @Test
     fun triggersWorkOnMigratedDb() {
         helper.createDatabase("m.db", 8).apply { execSQL("INSERT INTO notes (id, title, content, updatedAt, position) VALUES (1, 'old', 'x', 1700000000000, 0)"); close() }
-        val db = helper.runMigrationsAndValidate("m.db", DB_VERSION, true, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15)
+        val db = helper.runMigrationsAndValidate("m.db", DB_VERSION, true, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18)
         db.assertTriggersWork()
         assertEquals("notes-1", db.str("SELECT uid FROM notes WHERE id = 1")) // backfilled row untouched by the tests above
     }
@@ -106,30 +106,29 @@ class SyncTriggersTest {
         val db = freshDb()
         try {
             val noteId = db.noteDao().insert(Note(title = "t", content = "c"))
-            val note = db.noteDao().get(noteId)!!
+            val note = db.note(noteId)!!
             assertTrue(note.uid.matches(Regex("[0-9a-f]{32}"))) // Kotlin default, not the trigger
             assertTrue(note.syncAt > 0)
-            db.noteDao().updateText(noteId, "t2", "c2", 1)
-            val edited = db.noteDao().get(noteId)!!
+            db.editNote(noteId, "t2", "c2", 1)
+            val edited = db.note(noteId)!!
             assertEquals(note.uid, edited.uid); assertTrue(edited.syncAt > note.syncAt)
 
             // A @Update writes the whole row from a possibly stale copy: uid survives, syncAt keeps rising
-            val moons = db.moonsDao()
-            moons.insertPlan(Plan(day = 20000, text = "p"))
-            val plan = moons.observeAllPlans().first().single()
-            db.syncDao().update(plan.copy(done = true))
-            val once = moons.observeAllPlans().first().single()
-            db.syncDao().update(plan.copy(text = "p2")) // same stale object again
-            val twice = moons.observeAllPlans().first().single()
-            assertEquals(plan.uid, twice.uid)
-            assertTrue(once.syncAt > plan.syncAt); assertTrue(twice.syncAt > once.syncAt)
+            db.learnDao().insertGoal(Goal(name = "g"))
+            val goal = db.learnDao().observeGoals().first().single()
+            db.syncDao().update(goal.copy(position = 1))
+            val once = db.learnDao().observeGoals().first().single()
+            db.syncDao().update(goal.copy(name = "g2")) // same stale object again
+            val twice = db.learnDao().observeGoals().first().single()
+            assertEquals(goal.uid, twice.uid)
+            assertTrue(once.syncAt > goal.syncAt); assertTrue(twice.syncAt > once.syncAt)
 
             val lobe = db.brainDao().insertLobe(Lobe(name = "L", colorIndex = 0, slot = 0))
             db.brainDao().insertIdea(Idea(lobeId = lobe, title = "i", body = ""))
             val idea = db.brainDao().observeIdeas().first().single()
             db.syncDao().update(idea.copy(title = "i2"))
             assertEquals(idea.uid, db.brainDao().observeIdeas().first().single().uid)
-            db.brainDao().deleteLobe(lobe) // through Room, which enables foreign keys
+            db.deleteLobe(lobe) // through Room, which enables foreign keys
             val tombs = db.openHelper.writableDatabase.tombstones()
             assertTrue(tombs.containsAll(setOf("ideas:${idea.uid}")))
         } finally { db.close() }

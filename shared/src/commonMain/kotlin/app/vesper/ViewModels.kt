@@ -11,7 +11,6 @@ import androidx.room.immediateTransaction
 import androidx.room.useWriterConnection
 import app.vesper.data.Idea
 import app.vesper.data.Note
-import app.vesper.data.Post
 import app.vesper.sync.copyTitle
 import app.vesper.sync.copyUid
 import app.vesper.ui.SharedText
@@ -314,73 +313,6 @@ class IdeaEditorViewModel(private val notebook: VesperHost, ideaId: Long?, lobeI
     }
 }
 
-/** Posts for the Shrine tab. `null` = first database emission has not arrived yet. */
-class ShrineViewModel(private val notebook: VesperHost) : ViewModel() {
-    private val dao get() = notebook.db.postDao()
-
-    val posts: StateFlow<List<Post>?> = dao.observeAll()
-        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
-
-    // The composer draft lives here so it survives rotation.
-    var draft by mutableStateOf("")
-    /** Picked, not yet kept photo or video ([ShrineMedia] ref). */
-    var draftPhoto by mutableStateOf<String?>(null)
-    var sending by mutableStateOf(false)
-        private set
-
-    /**
-     * Keeps the draft as a new post. The photo (if any) is copied into the Grimoire's storage first; the row is only
-     * written once that succeeded, and the draft is only cleared after that, so a failure loses nothing.
-     */
-    fun send() {
-        if (sending) return
-        val clean = draft.trim().ifEmpty { null }
-        val photo = draftPhoto
-        if (clean == null && photo == null) return
-        sending = true
-        notebook.appScope.launch {
-            var name: String? = null
-            try {
-                val video = photo != null && notebook.shrineMedia.isVideo(photo)
-                if (photo != null) name = notebook.shrineMedia.import(photo, video)
-                dao.insert(Post(text = clean, imagePath = name.takeUnless { video }, videoPath = name.takeIf { video }))
-                withContext(Dispatchers.Main) {
-                    if (draft.trim().ifEmpty { null } == clean) draft = ""
-                    if (draftPhoto == photo) draftPhoto = null
-                }
-            } catch (e: Exception) {
-                name?.let { notebook.shrineMedia.delete(it) }
-                notebook.reportError("keep post", e)
-            }
-            withContext(Dispatchers.Main) { sending = false }
-        }
-    }
-
-    /** Text only; the photo stays. A post with neither text nor photo is not allowed, so such an edit is ignored. */
-    fun edit(id: Long, text: String) {
-        notebook.appScope.launch {
-            try {
-                val p = dao.get(id) ?: return@launch
-                val clean = text.trim().ifEmpty { null }
-                if (clean == null && p.imagePath == null && p.videoPath == null) return@launch
-                if (clean == p.text) return@launch
-                dao.update(p.copy(text = clean, editedAt = System.currentTimeMillis()))
-            } catch (e: Exception) { notebook.reportError("edit post", e) }
-        }
-    }
-
-    /** Permanent. Removes the row first, then the photo file. The caller confirms first. */
-    fun delete(id: Long) {
-        notebook.appScope.launch {
-            try {
-                val p = dao.get(id)
-                dao.delete(id)
-                (p?.imagePath ?: p?.videoPath)?.let { notebook.shrineMedia.delete(it) }
-            } catch (e: Exception) { notebook.reportError("delete post", e) }
-        }
-    }
-}
-
 /** The Alarms tab (phone only; see AlarmScheduler). The DB row is the truth, the scheduler is told after every change. */
 class AlarmsViewModel(private val notebook: VesperHost) : ViewModel() {
     private val alarmDao get() = notebook.db.alarmDao()
@@ -417,12 +349,15 @@ class AlarmsViewModel(private val notebook: VesperHost) : ViewModel() {
     }
 }
 
-/** The learn brain's goals (just names; their steps stay in the database untouched but are not shown). `null` = first emission pending. */
+/** The learn brain's goals (just names). `null` = first emission pending. */
 class LearnViewModel(private val notebook: VesperHost) : ViewModel() {
     private val dao get() = notebook.db.learnDao()
 
     val goals: StateFlow<List<app.vesper.data.Goal>?> = dao.observeGoals()
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+    /** Every day a goal was learned (done rows only), for the learn card and the moons' brightness. */
+    val learned: StateFlow<List<app.vesper.data.GoalLog>> = dao.observeLearned()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     private fun write(what: String, block: suspend () -> Unit): Job = notebook.appScope.launch {
         try { block() } catch (e: Exception) { notebook.reportError(what, e) }
@@ -438,8 +373,14 @@ class LearnViewModel(private val notebook: VesperHost) : ViewModel() {
         write("rename goal") { dao.renameGoal(id, clean, System.currentTimeMillis()) }
     }
 
-    /** Permanent (a goal's steps in the database go with it). The caller confirms first. */
-    fun deleteGoal(id: Long) = write("delete goal") { dao.deleteGoal(id) }
+    /** Marks [goal] learned or not on [day] (a future day is refused). */
+    fun setLearned(goal: app.vesper.data.Goal, done: Boolean, day: java.time.LocalDate) =
+        write("learn goal") { setGoalLearnedOn(notebook.db, goal, done, day, java.time.LocalDate.now()) }
+
+    /** Permanent (a goal's learn log goes with it). The caller confirms first. */
+    fun deleteGoal(id: Long) = write("delete goal") {
+        notebook.db.useWriterConnection { c -> c.immediateTransaction { dao.deleteLogOf(id); dao.deleteGoal(id) } }
+    }
 }
 
 /** The Bible canvas: cards (people, things) and the labelled links between them. Every write is one statement or one transaction. */

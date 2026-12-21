@@ -8,11 +8,10 @@ import app.vesper.data.BibleLink
 import app.vesper.data.Branch
 import app.vesper.data.DailyLog
 import app.vesper.data.Goal
-import app.vesper.data.Step
+import app.vesper.data.GoalLog
 import app.vesper.data.Idea
 import app.vesper.data.Lobe
 import app.vesper.data.Note
-import app.vesper.data.Plan
 import app.vesper.data.SyncDao
 import app.vesper.data.SyncTombstone
 import app.vesper.data.Task
@@ -24,8 +23,6 @@ private suspend fun SyncDao.read(deviceId: String): Snapshot {
     val lobeUid = lobes.associate { it.id to it.uid }
     val branches = branches()
     val branchUid = branches.associate { it.id to it.uid }
-    val goals = goals()
-    val goalUid = goals.associate { it.id to it.uid }
     return Snapshot(
         v = SNAPSHOT_VERSION,
         deviceId = deviceId,
@@ -34,12 +31,11 @@ private suspend fun SyncDao.read(deviceId: String): Snapshot {
         lobes = lobes.map { SyncLobe(it.uid, it.syncAt, it.name, it.colorIndex, it.slot) }.sortedBy { it.uid },
         branches = branches.map { SyncBranch(it.uid, it.syncAt, lobeUid.getValue(it.lobeId), it.name) }.sortedBy { it.uid },
         ideas = ideas().map { SyncIdea(it.uid, it.syncAt, lobeUid.getValue(it.lobeId), it.title, it.body, noteUid[it.noteId], it.updatedAt, branchUid[it.branchId], it.link, it.done) }.sortedBy { it.uid },
-        plans = plans().map { SyncPlan(it.uid, it.syncAt, it.day, it.text, it.done, it.createdAt) }.sortedBy { it.uid },
-        goals = goals.map { SyncGoal(it.uid, it.syncAt, it.name, it.position, it.createdAt, it.updatedAt) }.sortedBy { it.uid },
-        steps = steps().map { SyncStep(it.uid, it.syncAt, goalUid.getValue(it.goalId), it.title, it.note, it.done, it.day, it.position, it.createdAt, it.updatedAt) }.sortedBy { it.uid },
+        goals = goals().map { SyncGoal(it.uid, it.syncAt, it.name, it.position, it.createdAt, it.updatedAt) }.sortedBy { it.uid },
         bibleCards = bibleCards().map { SyncBibleCard(it.uid, it.syncAt, it.name, it.note, it.kind, it.x, it.y, it.locked, it.thoughts, it.nameKa, it.noteKa, it.thoughtsKa, it.moments, it.momentsKa) }.sortedBy { it.uid },
         bibleLinks = bibleLinks().map { SyncBibleLink(it.uid, it.syncAt, it.fromUid, it.toUid, it.label, it.labelKa) }.sortedBy { it.uid },
         dailyLog = dailyLog().map { SyncDailyLog(it.uid, it.syncAt, it.itemUid, it.date, it.done) }.sortedBy { it.uid },
+        goalLog = goalLog().map { SyncGoalLog(it.uid, it.syncAt, it.goalUid, it.date, it.done) }.sortedBy { it.uid },
         tombstones = tombstones().map { SyncTomb(it.tbl, it.uid, it.deletedAt) }.sortedWith(compareBy({ it.tbl }, { it.uid })),
     )
 }
@@ -72,13 +68,12 @@ private suspend fun SyncDao.write(local: Snapshot, merged: Snapshot) {
     gone(local.ideas, merged.ideas).forEach { deleteIdea(it) }
     gone(local.notes, merged.notes).forEach { deleteNote(it) }
     gone(local.tasks, merged.tasks).forEach { deleteTask(it) }
-    gone(local.plans, merged.plans).forEach { deletePlan(it) }
-    gone(local.steps, merged.steps).forEach { deleteStep(it) }
     gone(local.goals, merged.goals).forEach { deleteGoal(it) }
     gone(local.lobes, merged.lobes).forEach { deleteLobe(it) }
     gone(local.bibleLinks, merged.bibleLinks).forEach { deleteBibleLink(it) }
     gone(local.bibleCards, merged.bibleCards).forEach { deleteBibleCard(it) }
     gone(local.dailyLog, merged.dailyLog).forEach { deleteDailyLog(it) }
+    gone(local.goalLog, merged.goalLog).forEach { deleteGoalLog(it) }
 
     val lobeIds = lobes().associate { it.uid to it.id }.toMutableMap()
     for (l in changed(local.lobes, merged.lobes)) {
@@ -116,20 +111,10 @@ private suspend fun SyncDao.write(local: Snapshot, merged: Snapshot) {
         val row = Task(taskIds[t.uid] ?: 0, t.text, t.snuffedAt, t.uid, t.syncAt)
         if (row.id == 0L) insert(row) else update(row)
     }
-    val planIds = plans().associate { it.uid to it.id }
-    for (p in changed(local.plans, merged.plans)) {
-        val row = Plan(planIds[p.uid] ?: 0, p.day, p.text, p.done, p.createdAt, p.uid, p.syncAt)
-        if (row.id == 0L) insert(row) else update(row)
-    }
 
-    val goalIds = goals().associate { it.uid to it.id }.toMutableMap()
+    val goalIds = goals().associate { it.uid to it.id }
     for (g in changed(local.goals, merged.goals)) {
         val row = Goal(goalIds[g.uid] ?: 0, g.name, g.position, g.createdAt, g.updatedAt, g.uid, g.syncAt)
-        if (row.id == 0L) goalIds[g.uid] = insert(row) else update(row)
-    }
-    val stepIds = steps().associate { it.uid to it.id }
-    for (s in changed(local.steps, merged.steps)) {
-        val row = Step(stepIds[s.uid] ?: 0, goalIds.getValue(s.goalUid), s.title, s.note, s.done, s.day, s.position, s.createdAt, s.updatedAt, s.uid, s.syncAt)
         if (row.id == 0L) insert(row) else update(row)
     }
 
@@ -146,6 +131,11 @@ private suspend fun SyncDao.write(local: Snapshot, merged: Snapshot) {
     val logIds = dailyLog().associate { it.uid to it.id }
     for (d in changed(local.dailyLog, merged.dailyLog)) {
         val row = DailyLog(logIds[d.uid] ?: 0, d.itemUid, d.date, d.done, d.uid, d.syncAt)
+        if (row.id == 0L) insert(row) else update(row)
+    }
+    val learnedIds = goalLog().associate { it.uid to it.id }
+    for (d in changed(local.goalLog, merged.goalLog)) {
+        val row = GoalLog(learnedIds[d.uid] ?: 0, d.goalUid, d.date, d.done, d.uid, d.syncAt)
         if (row.id == 0L) insert(row) else update(row)
     }
 

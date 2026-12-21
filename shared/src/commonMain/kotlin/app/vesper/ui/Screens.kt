@@ -55,7 +55,6 @@ import kotlin.math.min
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import app.vesper.res.Res
 import app.vesper.res.tab_brain
-import app.vesper.res.tab_grimoire
 import app.vesper.res.tab_alarms
 import app.vesper.res.tab_calc
 import app.vesper.res.tab_moons
@@ -213,7 +212,7 @@ fun PixelButton(text: String, onClick: () -> Unit, primary: Boolean = false, mod
 // ---------------------------------------------------------------------------------------------
 
 /** The bottom tabs, in order. The Alarms tab exists only where alarms can ring (phones), so desktop shows four. */
-enum class AppTab { Brain, Grimoire, Moons, Alarms, Calc }
+enum class AppTab { Brain, Moons, Alarms, Calc }
 
 fun navTabs(alarmsSupported: Boolean): List<AppTab> = AppTab.entries.filter { it != AppTab.Alarms || alarmsSupported }
 
@@ -221,7 +220,6 @@ private class NavItem(val icon: DrawableResource, val label: String, val zoom: F
 
 private val NAV_ITEMS = mapOf(
     AppTab.Brain to NavItem(Res.drawable.tab_brain, "Brain"),
-    AppTab.Grimoire to NavItem(Res.drawable.tab_grimoire, "Grimoire"),
     AppTab.Moons to NavItem(Res.drawable.tab_moons, "Moons", 1.35f), // the moon art sits on a coarser grid, so it reads smaller than the others
     AppTab.Alarms to NavItem(Res.drawable.tab_alarms, "Alarms"),
     AppTab.Calc to NavItem(Res.drawable.tab_calc, "Calc"),
@@ -292,7 +290,7 @@ private fun NavTab(
                 filterQuality = FilterQuality.None,
             )
         }
-        // The system font scale must not push "Grimoire" out of its 72dp slot, so the label ignores it.
+        // The system font scale must not push a tab label out of its 72dp slot, so the label ignores it.
         val d = LocalDensity.current
         CompositionLocalProvider(LocalDensity provides Density(d.density, 1f)) {
         Text(

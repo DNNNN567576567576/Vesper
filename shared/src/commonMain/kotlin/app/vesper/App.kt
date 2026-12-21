@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -60,13 +59,12 @@ import app.vesper.ui.navTabs
 import app.vesper.ui.Px
 import app.vesper.ui.SharePicker
 import app.vesper.ui.SharedText
-import app.vesper.ui.ShrineScreen
 import kotlinx.coroutines.launch
 
 private const val NO_PAGE = -2L
 
 /**
- * The whole app below the platform shell: the tabs (Brain, Grimoire, Moons, Alarms on phones, Calc) and an item's page over them.
+ * The whole app below the platform shell: the tabs (Brain, Moons, Alarms on phones, Calc) and an item's page over them.
  * [shared] is text just sent to Vesper from another app; the picker asks where to keep it.
  */
 @Composable
@@ -89,7 +87,6 @@ fun App(host: VesperHost, shared: SharedText?, onSharedHandled: () -> Unit, open
 
     val brainVm = viewModel { BrainViewModel(host) }
     remember(brainVm) { brainVm.loadLayout() } // where the notes were dragged, before the first frame
-    val shrineVm = viewModel { ShrineViewModel(host) }
     val alarmsVm = viewModel { AlarmsViewModel(host) }
     val learnVm = viewModel { LearnViewModel(host) }
     val bibleVm = viewModel { BibleViewModel(host) }
@@ -99,14 +96,11 @@ fun App(host: VesperHost, shared: SharedText?, onSharedHandled: () -> Unit, open
     val alarmHistory by alarmsVm.alarmHistory.collectAsStateWithLifecycle()
     var alarmProblem by remember { mutableStateOf(host.alarms.problem()) }
     LaunchedEffect(alarms) { alarmProblem = host.alarms.problem() }
-    val posts by shrineVm.posts.collectAsStateWithLifecycle()
     val lobes by brainVm.lobes.collectAsStateWithLifecycle()
     val ideas by brainVm.ideas.collectAsStateWithLifecycle()
     val branches by brainVm.branches.collectAsStateWithLifecycle()
     val dailyLog by brainVm.dailyLog.collectAsStateWithLifecycle()
 
-    // Hoisted so the Grimoire keeps its scroll position while another tab (or an item page) is shown.
-    val shrineListState = rememberLazyListState()
     val scope = rememberCoroutineScope()
 
     // The Daily ticks are only good for the day they were made: cleared on start, on resume, when the date turns while open, and
@@ -149,7 +143,6 @@ fun App(host: VesperHost, shared: SharedText?, onSharedHandled: () -> Unit, open
             // Re-tapping the active tab jumps back to the top.
             scope.launch {
                 when (tabs[index]) {
-                    AppTab.Grimoire -> shrineListState.animateScrollToItem(0) // reversed list: item 0 = newest
                     AppTab.Moons -> moonsReset.intValue++ // jump back to today
                     AppTab.Alarms, AppTab.Calc -> {}
                     AppTab.Brain -> homeSignal++
@@ -171,21 +164,7 @@ fun App(host: VesperHost, shared: SharedText?, onSharedHandled: () -> Unit, open
 
     val tabContent: @Composable () -> Unit = {
         Crossfade(targetState = tab, animationSpec = tween(150), label = "tab") { current ->
-            if (current == AppTab.Grimoire) {
-                ShrineScreen(
-                    posts = posts,
-                    listState = shrineListState,
-                    draft = shrineVm.draft,
-                    draftPhoto = shrineVm.draftPhoto,
-                    sending = shrineVm.sending,
-                    onDraft = { shrineVm.draft = it },
-                    onDraftPhoto = { shrineVm.draftPhoto = it },
-                    onSend = shrineVm::send,
-                    onEdit = shrineVm::edit,
-                    onDelete = shrineVm::delete,
-                    media = host.shrineMedia,
-                )
-            } else if (current == AppTab.Calc) {
+            if (current == AppTab.Calc) {
                 CalculatorScreen()
             } else if (current == AppTab.Alarms) {
                 AlarmsScreen(
@@ -239,7 +218,7 @@ fun App(host: VesperHost, shared: SharedText?, onSharedHandled: () -> Unit, open
     }
 
     CompositionLocalProvider(LocalWide provides wide) {
-    Box(Modifier.fillMaxSize().background(when (tab) { AppTab.Grimoire -> Color(0xFF08040C); AppTab.Moons -> Color(0xFF06030C); else -> Px.Bg })) {
+    Box(Modifier.fillMaxSize().background(when (tab) { AppTab.Moons -> Color(0xFF06030C); else -> Px.Bg })) {
         // An open note is a card over the world, which dims and shrinks a little behind it.
         Box(Modifier.fillMaxSize().graphicsLayer { val k = 1f - 0.04f * cardP.value.coerceIn(0f, 1f); scaleX = k; scaleY = k }) {
             if (wide) {

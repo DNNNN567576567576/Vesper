@@ -1,8 +1,6 @@
 package app.vesper
 
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.ui.graphics.ImageBitmap
 import app.vesper.data.BackupException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -22,23 +20,6 @@ class PropertiesSettings(private val file: File) : Settings {
         file.parentFile?.mkdirs()
         file.outputStream().use { props.store(it, null) }
     }
-}
-
-// shortcut: desktop Grimoire is text only; photos/videos show an empty frame. Real media comes in M6.
-object DesktopShrineMedia : ShrineMedia {
-    override val canAttach = false
-    override fun isVideo(ref: String) = false
-    override fun import(ref: String, video: Boolean): String = throw UnsupportedOperationException("media is phone only for now")
-    override fun delete(name: String) {}
-    override fun cached(name: String, widthPx: Int): ImageBitmap? = null
-    override suspend fun load(name: String, widthPx: Int, cache: Boolean, video: Boolean): ImageBitmap? = null
-    override suspend fun thumb(ref: String, edge: Int): ImageBitmap? = null
-
-    @Composable
-    override fun rememberPicker(onPick: (String) -> Unit): () -> Unit = {}
-
-    @Composable
-    override fun VideoPlayer(name: String, onClose: () -> Unit) = LaunchedEffect(Unit) { onClose() }
 }
 
 // Backups are phone only: canBackup = false hides the buttons, so the rest is never called.
