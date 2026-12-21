@@ -228,48 +228,51 @@ class SyncMergeTest {
     }
 
     private fun goal(uid: String, at: Long, name: String = "Panduri") = SyncGoal(uid, at, name, 0, 1, at)
-    private fun step(uid: String, at: Long, goal: String = "G", title: String = "s", done: Boolean = false, day: Long? = null) = SyncStep(uid, at, goal, title, "", done, day, 0, 1, at)
-
-    @Test fun goalsAndStepsMergeNewestWins() {
-        val mine = Snapshot(deviceId = "a", goals = listOf(goal("G", 1)), steps = listOf(step("s", 5, done = true)))
-        val theirs = Snapshot(deviceId = "b", goals = listOf(goal("G", 2, "Panduri lessons")), steps = listOf(step("s", 3, title = "older"), step("t", 4, day = 20000)))
+    @Test fun goalsMergeNewestWins() {
+        val mine = Snapshot(deviceId = "a", goals = listOf(goal("G", 1)))
+        val theirs = Snapshot(deviceId = "b", goals = listOf(goal("G", 2, "Panduri lessons"), goal("H", 4)))
         val m = merge(mine, theirs, emptyMap())
-        assertEquals(listOf(goal("G", 2, "Panduri lessons")), m.goals)
-        assertEquals(listOf(step("s", 5, done = true), step("t", 4, day = 20000)), m.steps)
+        assertEquals(listOf(goal("G", 2, "Panduri lessons"), goal("H", 4)), m.goals)
     }
 
-    @Test fun aDeletedGoalTakesItsStepsAlong() {
-        val g = goal("G", 1)
-        val mine = Snapshot(deviceId = "a", goals = listOf(g), steps = listOf(step("s", 2)))
-        val theirs = Snapshot(deviceId = "b", tombstones = listOf(SyncTomb("goals", "G", 10), SyncTomb("steps", "s", 10)))
-        val m = merge(mine, theirs, emptyMap())
-        assertTrue(m.goals.isEmpty() && m.steps.isEmpty())
-        assertEquals(setOf("goals:G", "steps:s"), m.tombstones.map { "${it.tbl}:${it.uid}" }.toSet())
-    }
-
-    @Test fun aStepEditedAfterItsGoalWasDeletedBringsTheGoalBack() {
-        val mine = Snapshot(deviceId = "a", goals = listOf(goal("G", 1)), steps = listOf(step("s", 20, title = "edited later")))
+    @Test fun aDeletedGoalStaysDeleted() {
+        val mine = Snapshot(deviceId = "a", goals = listOf(goal("G", 1)))
         val theirs = Snapshot(deviceId = "b", tombstones = listOf(SyncTomb("goals", "G", 10)))
         val m = merge(mine, theirs, emptyMap())
-        assertEquals(listOf("G"), m.goals.map { it.uid })
-        assertTrue(m.goals.single().syncAt > 10)
-        assertEquals("edited later", m.steps.single().title)
+        assertTrue(m.goals.isEmpty())
+        assertEquals(listOf("goals:G"), m.tombstones.map { "${it.tbl}:${it.uid}" })
     }
 
-    /** A version 2 file has no goals or steps: merging it keeps ours as they are. */
-    @Test fun aVersion2SnapshotLeavesGoalsAndStepsAlone() {
-        val mine = Snapshot(deviceId = "a", lobes = listOf(lobe("L", 1)), goals = listOf(goal("G", 1)), steps = listOf(step("s", 2)))
+    /** A version 2 file has no goals: merging it keeps ours as they are. */
+    @Test fun aVersion2SnapshotLeavesGoalsAlone() {
+        val mine = Snapshot(deviceId = "a", lobes = listOf(lobe("L", 1)), goals = listOf(goal("G", 1)))
         val v2 = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }.decodeFromString(Snapshot.serializer(), """{"v":2,"deviceId":"b","lobes":[{"uid":"L","syncAt":5,"name":"Work","colorIndex":0,"slot":0}]}""")
         v2.validate()
         val m = merge(mine, v2, emptyMap())
         assertEquals(mine.goals, m.goals)
-        assertEquals(mine.steps, m.steps)
         assertEquals("Work", m.lobes.single().name)
     }
 
     @Test fun learnTombstonesAreValid() {
-        b(tombs = listOf(SyncTomb("goals", "g", 1), SyncTomb("steps", "s", 1))).validate()
-        assertThrows(SyncException::class.java) { Snapshot(deviceId = "b", steps = listOf(step("s", 0))).validate() }
+        b(tombs = listOf(SyncTomb("goals", "g", 1), SyncTomb("goal_log", "g@2026-12-11", 1))).validate()
+    }
+
+    /** 3.8.0 dropped plans and steps: an older file still holding their rows and tombstones validates, merges, and leaves no trace of them. */
+    @Test fun aVersion8FileWithPlansAndStepsMergesWithoutThem() {
+        val v8 = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }.decodeFromString(Snapshot.serializer(), """{"v":8,"deviceId":"b",
+            "lobes":[{"uid":"L","syncAt":5,"name":"Work","colorIndex":0,"slot":0}],
+            "plans":[{"uid":"p1","syncAt":6,"day":20000,"text":"plan","done":false,"createdAt":1}],
+            "goals":[{"uid":"G","syncAt":7,"name":"Panduri","position":0,"createdAt":1,"updatedAt":7}],
+            "steps":[{"uid":"s1","syncAt":8,"goalUid":"G","title":"Suliko","position":0,"createdAt":1,"updatedAt":8}],
+            "tombstones":[{"tbl":"notes","uid":"n0","deletedAt":3},{"tbl":"plans","uid":"p0","deletedAt":3},{"tbl":"steps","uid":"s0","deletedAt":4}]}""")
+        v8.validate()
+        val mine = Snapshot(v = SNAPSHOT_VERSION, deviceId = "a", notes = listOf(note("n1", 2)))
+        val m = merge(mine, v8, emptyMap())
+        assertEquals(listOf("n1"), m.notes.map { it.uid })
+        assertEquals(listOf("L"), m.lobes.map { it.uid })
+        assertEquals(listOf("G"), m.goals.map { it.uid })
+        assertEquals(listOf("notes:n0"), m.tombstones.map { "${it.tbl}:${it.uid}" })
+        assertEquals(m, merge(m, v8, emptyMap())) // and it settles
     }
 
     // ---- 2.7.9 the Bible canvas: cards and links ----
@@ -368,14 +371,15 @@ class SyncMergeTest {
         assertEquals("Panduri", m.goals.single().name)
     }
 
-    @Test fun aVersion7FileRoundTripsAndOlderBuildsStopAtItsNumber() {
+    @Test fun aVersion9FileRoundTripsAndOlderBuildsStopAtItsNumber() {
         val s = bible("a", listOf(card("i", 1, note = "laughter", locked = true).copy(thoughts = "mine", nameKa = "ისააკი", noteKa = "სიცილი", thoughtsKa = "ჩემი", moments = "born\nbound", momentsKa = "დაიბადა")),
-            listOf(link("l", 2, "i", "i").copy(labelKa = "ძე"))).copy(dailyLog = listOf(log("p", "2026-11-24", 3)))
+            listOf(link("l", 2, "i", "i").copy(labelKa = "ძე"))).copy(dailyLog = listOf(log("p", "2026-11-24", 3)), goalLog = listOf(learned("g", "2026-12-11", 4)))
         val text = kotlinx.serialization.json.Json.encodeToString(Snapshot.serializer(), s)
-        assertTrue(text.contains("\"v\":7"))
+        assertTrue(text.contains("\"v\":9"))
+        assertTrue(text.contains("\"goalLog\""))
         assertEquals(s, kotlinx.serialization.json.Json { ignoreUnknownKeys = true }.decodeFromString(Snapshot.serializer(), text))
-        assertEquals(7, SNAPSHOT_VERSION)
-        assertThrows(SyncException::class.java) { s.copy(v = SNAPSHOT_VERSION + 1).validate() } // how a v6 build meets our v7
+        assertEquals(9, SNAPSHOT_VERSION)
+        assertThrows(SyncException::class.java) { s.copy(v = SNAPSHOT_VERSION + 1).validate() } // how an 8 build meets our 9
     }
 
     // ---- 3.0.x character pages and Georgian texts ----
@@ -459,6 +463,32 @@ class SyncMergeTest {
         assertEquals(ma.dailyLog, mb.dailyLog)
         assertEquals(listOf(log("p", "2026-11-24", 12, done = false), log("w", "2026-11-24", 11)), ma.dailyLog)
         Snapshot(v = SNAPSHOT_VERSION, deviceId = "x", tombstones = listOf(SyncTomb("daily_log", "p@2026-11-24", 1))).validate() // a known table
+    }
+
+    // ---- 3.6.0 the learn log ----
+    private fun learned(goal: String, date: String, at: Long, done: Boolean = true) = SyncGoalLog(app.vesper.data.goalLogUid(goal, date), at, goal, date, done)
+
+    /** A version 7 file (3.5.x) has no learn log: it still reads and merges, and keeps ours as it is. */
+    @Test fun aVersion7SnapshotLeavesTheLearnLogAlone() {
+        val mine = Snapshot(v = SNAPSHOT_VERSION, deviceId = "a", goals = listOf(SyncGoal("G", 1, "Panduri", 0, 1, 1)), goalLog = listOf(learned("G", "2026-12-10", 2), learned("G", "2026-12-11", 3, done = false)))
+        val v7 = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }.decodeFromString(Snapshot.serializer(), """{"v":7,"deviceId":"b","goals":[{"uid":"G","syncAt":5,"name":"Panduri!","position":0,"createdAt":1,"updatedAt":5}],"dailyLog":[{"uid":"p@2026-12-11","syncAt":4,"itemUid":"p","date":"2026-12-11","done":true}]}""")
+        v7.validate()
+        assertTrue(v7.v >= MERGEABLE_VERSION && v7.goalLog.isEmpty())
+        val m = merge(mine, v7, emptyMap())
+        assertEquals(mine.goalLog, m.goalLog)
+        assertEquals("Panduri!", m.goals.single().name)
+        assertEquals(1, m.dailyLog.size)
+    }
+
+    /** One row per goal and day on every device: the later mark wins, a tombstone deletes, nothing is copied. */
+    @Test fun theSameGoalAndDayIsOneRowAndDeletesTravel() {
+        val a = Snapshot(v = SNAPSHOT_VERSION, deviceId = "a", goalLog = listOf(learned("G", "2026-12-11", 10), learned("H", "2026-12-01", 2)))
+        val b = Snapshot(v = SNAPSHOT_VERSION, deviceId = "b", goalLog = listOf(learned("G", "2026-12-11", 12, done = false), learned("G", "2026-12-09", 11)),
+            tombstones = listOf(SyncTomb("goal_log", "H@2026-12-01", 5)))
+        val ma = merge(a, b, emptyMap()); val mb = merge(b, a, emptyMap())
+        assertEquals(ma.goalLog, mb.goalLog)
+        assertEquals(listOf(learned("G", "2026-12-09", 11), learned("G", "2026-12-11", 12, done = false)), ma.goalLog)
+        b.validate() // goal_log is a known table
     }
 
     @Test fun bibleTombstonesAreValidAndDamagedRowsAreNot() {

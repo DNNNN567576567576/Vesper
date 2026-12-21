@@ -87,6 +87,8 @@ internal const val DAILY_DIM = 0.45f
 internal fun statsCount(s: DailyStat) = "${s.doneRecent} of $STATS_COUNT_DAYS days"
 
 private val CardPurple = Color(0xFF9C84FF)
+/** The pop-up cards' face (main brain, Daily, learn): fully opaque, so nothing behind shows through the text. */
+internal val CardBg = Color(0xFF0D0618)
 private val NameInk = Color(0xFFE6DCFF)
 private val NameDim = Color(0xFF8F82A8)
 
@@ -148,8 +150,9 @@ fun candlePixels(lit: Boolean, frame: Int = 1): List<Triple<Int, Int, Int>> {
  * The daily brain opened: a card grown from [from] (px in the root) with a row of candles, one per item, its name under it. A tap
  * lights an unlit candle or snuffs a lit one ([onToggle]); a long press gives rename and delete ([onItemMenu], with where it was
  * pressed, px in the root; held and moved instead, the candle is dragged to a new place and [onReorder] gets all the uids in the new order);
- * "+ add" adds one; "stats" shows the last weeks from [log]. Back, CLOSE, a tap outside or [closeSignal]
- * closes it (back leaves the stats first).
+ * the + in the header adds one ([onAdd]); "stats" shows the last weeks from [log]. The quill in the header
+ * (3.7.0) makes the candles tremble and wear a pen ([onRename]) and a flame ([onBurn], with the candle's place in the root); a tap
+ * then lights nothing. Back, CLOSE, a tap outside or [closeSignal] closes it (back leaves the stats first).
  */
 @Composable
 internal fun DailyCard(
@@ -162,11 +165,14 @@ internal fun DailyCard(
     onReorder: (List<String>) -> Unit,
     onAdd: () -> Unit,
     onClosed: () -> Unit,
+    onRename: (Idea) -> Unit = {},
+    onBurn: (Idea, Rect) -> Unit = { _, _ -> },
 ) {
     val p = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
     var closing by remember { mutableStateOf(false) }
     var showStats by remember { mutableStateOf(false) }
+    var quill by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { p.animateTo(1f, tween(300, easing = CubicBezierEasing(0.34f, 1.35f, 0.64f, 1f))) }
     fun close() {
         if (closing) return
@@ -188,14 +194,15 @@ internal fun DailyCard(
 
     Box(Modifier.fillMaxSize()) {
         Box(Modifier.fillMaxSize().graphicsLayer { alpha = p.value.coerceIn(0f, 1f) }.background(Color.Black.copy(alpha = 0.55f)).pointerInput(Unit) { detectTapGestures { close() } })
-        Box(Modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 24.dp), contentAlignment = Alignment.Center) {
-            Column(
+        // anchored at the top (3.7.0): the card only grows downward, so the header (quill, CLOSE) never moves under the finger
+        Box(Modifier.fillMaxSize().padding(start = 18.dp, end = 18.dp, top = 56.dp, bottom = 24.dp), contentAlignment = Alignment.TopCenter) {
+            Box(
                 Modifier.widthIn(max = 380.dp).fillMaxWidth()
                     .growFrom(from, { p.value })
-                    .clip(shape).background(Color(0xF20D0618)).border(1.5.dp, CardPurple, shape)
-                    .pointerInput(Unit) { detectTapGestures { } }
-                    .padding(bottom = 12.dp),
+                    .clip(shape).background(CardBg).border(1.5.dp, CardPurple, shape)
+                    .pointerInput(Unit) { detectTapGestures { } },
             ) {
+            Column(Modifier.padding(bottom = 12.dp)) {
                 Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 8.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         if (showStats) "stats" else "daily", Modifier.semantics { contentDescription = if (showStats) "daily stats" else "daily" },
@@ -205,6 +212,7 @@ internal fun DailyCard(
                         if (showStats) "last 4 weeks" else dailyCount(items), Modifier.weight(1f).padding(start = 12.dp, top = 6.dp),
                         style = TextStyle(fontFamily = PixelFont, fontSize = 9.sp, color = Px.TextDim),
                     )
+                    if (!showStats) { AddButton { onAdd() }; QuillButton(quill) { quill = !quill } }
                     Text("CLOSE", Modifier.clickable(onClick = ::close).padding(10.dp), style = TextStyle(fontFamily = PixelFont, fontSize = 9.sp, color = Px.Lavender))
                 }
                 Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp)) {
@@ -213,11 +221,10 @@ internal fun DailyCard(
                         if (stats.isEmpty()) Text("NOTHING TO COUNT YET", Modifier.fillMaxWidth().padding(16.dp), style = TextStyle(fontFamily = PixelFont, fontSize = 8.sp, color = Px.TextDim, textAlign = TextAlign.Center))
                         for (s in stats) StatsRow(s, font)
                     } else {
-                        if (items.isEmpty()) Text("NO CANDLES YET. + ADD ONE", Modifier.fillMaxWidth().padding(16.dp), style = TextStyle(fontFamily = PixelFont, fontSize = 8.sp, color = Px.TextDim, textAlign = TextAlign.Center))
                         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             for (i in local) key(i.uid) {
                                 Candle(
-                                    i, font, { time.floatValue }, { onToggle(i) }, { at -> onItemMenu(i, at) },
+                                    i, font, { time.floatValue }, quillTap(quill) { onToggle(i) }, { at -> onItemMenu(i, at) },
                                     onRect = { rects[i.uid] = it; if (i.uid == dragUid) settled[0] = true },
                                     onDragStart = { dragUid = i.uid },
                                     onDragTo = { c ->
@@ -225,22 +232,24 @@ internal fun DailyCard(
                                         if (over != null) { local.add(local.indexOfFirst { it.uid == over.uid }, local.removeAt(local.indexOfFirst { it.uid == i.uid })); settled[0] = false }
                                     },
                                     onDragEnd = { dragUid = null; settled[0] = true; onReorder(local.map { it.uid }) },
+                                    quill = quill, onRename = { onRename(i) }, onBurn = { onBurn(i, rects[i.uid] ?: Rect.Zero) },
                                 )
                             }
                         }
                     }
                 }
-                Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 6.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                    if (!showStats) Chip("+ add", onAdd) else Spacer(Modifier.width(1.dp))
-                    Chip(if (showStats) "< candles" else "stats") { showStats = !showStats }
+                Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 6.dp), horizontalArrangement = Arrangement.End) {
+                    Chip(if (showStats) "< candles" else "stats") { showStats = !showStats; quill = false }
                 }
+            }
+            BurnLayer(Modifier.matchParentSize(), bottomInset = 52.dp) // above the stats chip
             }
         }
     }
 }
 
 @Composable
-private fun Chip(text: String, onClick: () -> Unit) {
+internal fun Chip(text: String, onClick: () -> Unit) {
     val pill = RoundedCornerShape(50)
     Text(
         text,
@@ -257,6 +266,7 @@ private fun Chip(text: String, onClick: () -> Unit) {
 private fun Candle(
     item: Idea, font: androidx.compose.ui.text.font.FontFamily, time: () -> Float, onTap: () -> Unit, onLong: (Offset) -> Unit,
     onRect: (Rect) -> Unit, onDragStart: () -> Unit, onDragTo: (Offset) -> Unit, onDragEnd: () -> Unit,
+    quill: Boolean = false, onRename: () -> Unit = {}, onBurn: () -> Unit = {},
 ) {
     var origin by remember { mutableStateOf(Offset.Zero) }
     var held by remember { mutableStateOf(false) }
@@ -288,7 +298,7 @@ private fun Candle(
             }
             .zIndex(if (held) 1f else 0f)
             // keyed on done too: the gesture block keeps its first onTap, whose item was still unlit, so a lit candle never snuffed
-            .pointerInput(item.id, item.done) {
+            .pointerInput(item.id, item.done, quill) {
                 awaitEachGesture {
                     val down = awaitFirstDown()
                     val press = awaitLongPressOrCancellation(down.id)
@@ -311,6 +321,7 @@ private fun Candle(
             .graphicsLayer {
                 val t = if (held) grabFrom + grab - origin else slide.value
                 translationX = t.x; translationY = t.y
+                rotationZ = if (quill && !held) quillWobble(time(), item.uid.hashCode()) else 0f
             }
             .semantics(mergeDescendants = true) { role = Role.Checkbox; contentDescription = name; stateDescription = if (item.done) "lit" else "unlit" }
             .padding(vertical = 6.dp),
@@ -351,6 +362,7 @@ private fun Candle(
             name, maxLines = 2, overflow = TextOverflow.Ellipsis,
             style = TextStyle(fontFamily = font, fontSize = 18.sp, lineHeight = 18.sp, color = if (item.done) NameInk else NameDim, textAlign = TextAlign.Center),
         )
+        if (quill) QuillBadges(name, onRename, onBurn)
     }
 }
 

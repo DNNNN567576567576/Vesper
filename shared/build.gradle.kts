@@ -44,7 +44,7 @@ kotlin {
     }
 }
 
-// Exported schemas 1..9 live here; MigrationTest in :app reads them as debug assets. Existing files must never change.
+// Exported schemas, one per DB version, live here; MigrationTest in :app reads them as debug assets. Existing files must never change.
 room {
     schemaDirectory("$projectDir/schemas")
 }

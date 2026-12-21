@@ -12,8 +12,10 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -36,9 +38,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.graphicsLayer
@@ -75,30 +78,43 @@ internal const val STAR_TITLE_GAP = 12f // dp from a star's spot down to its tit
 internal const val STAR_TITLE_H = 36f // dp a title takes: two lines
 private const val CELL_W = 80f
 private const val MAX_CELL_W = 120f
-private const val CELL_H = 72f
+/** dp kept under every title for the quill's pen and flame, quill mode or not, so nothing moves when it toggles. */
+internal const val STAR_BADGES_H = 36f
+private const val CELL_H = 72f + STAR_BADGES_H
+private const val MAX_CELL_H = 200f
 private const val MIN_W = 140f
+/** A lantern (the tasks card): its art's middle sits [LANTERN_DY] dp below its spot and its title [LANTERN_TITLE_GAP] dp, to clear the art. */
+internal const val LANTERN_DY = 12f
+internal const val LANTERN_TITLE_GAP = 32f
+/** dp between a lantern row and the next: the art, a 2-line title and the pen-and-flame row (98 dp) with a little air. */
+internal const val LANTERN_CELL_H = 114f
 private const val SKY_M = 16f
 
 /**
  * The sky [w] dp wide for notes with one seed each (from the uid, so a star sits the same on every device), in the order given
  * (row by row). Equal cells fill the width; a star swings a little off its cell and every other column hangs a little lower, so
- * it reads as stars, not a grid; titles are cut to keep clear of the neighbours' swing. A long sky scrolls.
+ * it reads as stars, not a grid; titles are cut to keep clear of the neighbours' swing. A long sky scrolls; a short one spreads its
+ * rows over a view [h] dp tall (up to [MAX_CELL_H] apart) and sits in its middle.
  */
-internal fun skyLayout(seeds: IntArray, w: Float): Sky {
+internal fun skyLayout(seeds: IntArray, w: Float, h: Float = 0f, titleGap: Float = STAR_TITLE_GAP): Sky {
     val avail = max(MIN_W, w - 2f * SKY_M)
     val n = max(1, seeds.size)
     val cols = max(1, (avail / CELL_W).toInt())
     val cw = min(avail / cols, MAX_CELL_W)
     val left = SKY_M + (avail - cw * cols) / 2f
-    val top = SKY_M + STAR_REACH
+    val rows = (n + cols - 1) / cols
+    val cellH = if (titleGap > STAR_TITLE_GAP) LANTERN_CELL_H else CELL_H // a lantern's art is taller than a star: its rows sit further apart
     val stagger = if (cols > 1) CELL_H * 0.35f else 0f
+    val tail = stagger + 5f + titleGap + STAR_TITLE_H + STAR_BADGES_H + SKY_M
+    val ch = if (rows > 1 && h > 0f) ((h - SKY_M - STAR_REACH - tail) / (rows - 1)).coerceIn(cellH, MAX_CELL_H) else cellH
+    val used = SKY_M + STAR_REACH + (rows - 1) * ch + tail
+    val top = SKY_M + STAR_REACH + max(0f, (h - used) / 2f)
     val swing = min(12f, cw * 0.15f)
     val stars = seeds.mapIndexed { j, seed ->
         val r = Rng(seed); val c = j % cols
-        Offset(left + cw * (c + 0.5f) + (r.next() - 0.5f) * swing, top + (j / cols) * CELL_H + (c % 2) * stagger + (r.next() - 0.5f) * 10f)
+        Offset(left + cw * (c + 0.5f) + (r.next() - 0.5f) * swing, top + (j / cols) * ch + (c % 2) * stagger + (r.next() - 0.5f) * 10f)
     }
-    val rows = (n + cols - 1) / cols
-    return Sky(stars, cw - swing - 4f, top + (rows - 1) * CELL_H + stagger + 5f + STAR_TITLE_GAP + STAR_TITLE_H + SKY_M)
+    return Sky(stars, cw - swing - 4f, max(h, used))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -108,10 +124,11 @@ internal fun skyLayout(seeds: IntArray, w: Float): Sky {
 private val CardPurple = Color(0xFF9C84FF)
 
 /**
- * The main brain opened: a card over almost the whole view, grown from [from] (px in the root) like a note's card, the map
+ * The main brain (or the pinned notes, or the tasks as [lanterns]) opened: a card over almost the whole view, grown from [from] (px in the root) like a note's card, the map
  * faint behind it. Inside, every note of [notes] is a gently twinkling, drifting star with its name, newest first. A star (or
- * its title) opens its note; "+ note" in the header starts a new one ([onAdd], from where it sits, px in the root); the title the
- * main brain's menu ([onTitle]). Back, CLOSE, a tap outside or [closeSignal] (the Brain
+ * its title) opens its note; the + in the header starts a new one ([onAdd], from where it sits, px in the root);
+ * the title the main brain's menu ([onTitle]). The quill in the header (3.7.0) makes the stars tremble, each between a pen ([onRename])
+ * and a flame ([onBurn], with the star's place in the root). Back, CLOSE, a tap outside or [closeSignal] (the Brain
  * tab tapped again) shrinks it away, then [onClosed].
  */
 @Composable
@@ -125,7 +142,12 @@ internal fun BrainCard(
     /** The card's name: the main brain's notes, or the pinned ones. */
     title: String = "main brain",
     onAdd: (Offset) -> Unit = {},
+    onRename: (Idea) -> Unit = {},
+    onBurn: (Idea, Rect) -> Unit = { _, _ -> },
+    /** The tasks card: every note a pixel lantern, not a star. */
+    lanterns: Boolean = false,
 ) {
+    var quill by remember { mutableStateOf(false) }
     val p = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
     var closing by remember { mutableStateOf(false) }
@@ -142,20 +164,23 @@ internal fun BrainCard(
     val count = notes.size
     val shape = RoundedCornerShape(18.dp)
     var titleAt by remember { mutableStateOf(Offset.Zero) }
-    var addAt by remember { mutableStateOf(Offset.Zero) }
 
     Box(Modifier.fillMaxSize()) {
         Box(
             Modifier.fillMaxSize().graphicsLayer { alpha = p.value.coerceIn(0f, 1f) }.background(Color.Black.copy(alpha = 0.55f))
                 .pointerInput(Unit) { detectTapGestures { close() } },
         )
-        Box(Modifier.fillMaxSize().padding(10.dp), contentAlignment = Alignment.TopCenter) {
-            Column(
-                Modifier.widthIn(max = 1400.dp).fillMaxSize()
+        // the tasks card hangs from the Daily card's anchor (header fixed) and stops short at ~79% of the view's height
+        val pad = if (lanterns) PaddingValues(start = 10.dp, end = 10.dp, top = 56.dp, bottom = 24.dp) else PaddingValues(10.dp)
+        BoxWithConstraints(Modifier.fillMaxSize().padding(pad), contentAlignment = Alignment.TopCenter) {
+            val full = maxHeight + pad.calculateTopPadding() + pad.calculateBottomPadding()
+            Box(
+                Modifier.widthIn(max = 1400.dp).fillMaxWidth().then(if (lanterns) Modifier.height(minOf(maxHeight, full * 0.79f)) else Modifier.fillMaxHeight())
                     .growFrom(from, { p.value })
-                    .clip(shape).background(Color(0xF20D0618)).border(1.5.dp, CardPurple, shape)
+                    .clip(shape).background(CardBg).border(1.5.dp, CardPurple, shape)
                     .pointerInput(Unit) { detectTapGestures { } }, // taps on the card itself never reach the map behind
             ) {
+            Column(Modifier.fillMaxSize()) {
                 Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 8.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         title,
@@ -163,40 +188,43 @@ internal fun BrainCard(
                         style = TextStyle(fontFamily = TitleFont, fontSize = 30.sp, color = Px.Lavender, shadow = Shadow(Px.Lavender.copy(alpha = 0.6f), blurRadius = 12f)),
                     )
                     Spacer(Modifier.width(10.dp))
-                    Text(if (count == 1) "1 note" else "$count notes", Modifier.weight(1f), style = TextStyle(fontFamily = PixelFont, fontSize = 8.sp, color = Px.TextDim))
-                    val pill = RoundedCornerShape(50)
-                    Text(
-                        "+ note",
-                        Modifier.onGloballyPositioned { addAt = it.boundsInRoot().center }.clip(pill).border(1.dp, CardPurple, pill)
-                            .clickable(role = Role.Button) { onAdd(addAt) }.padding(horizontal = 12.dp, vertical = 8.dp),
-                        style = TextStyle(fontFamily = PixelFont, fontSize = 9.sp, color = Px.Lavender),
-                    )
+                    Text(if (lanterns) (if (count == 1) "1 lantern" else "$count lanterns") else if (count == 1) "1 note" else "$count notes", Modifier.weight(1f), style = TextStyle(fontFamily = PixelFont, fontSize = 8.sp, color = Px.TextDim))
+                    AddButton(onAdd); QuillButton(quill) { quill = !quill }
                     Text("CLOSE", Modifier.clickable(onClick = ::close).padding(10.dp), style = TextStyle(fontFamily = PixelFont, fontSize = 9.sp, color = Px.Lavender))
                 }
                 BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-                    if (count == 0) {
-                        Text(
-                            "NO NOTES YET. TAP + NOTE TO KEEP ONE", Modifier.align(Alignment.Center).padding(24.dp),
-                            style = TextStyle(fontFamily = PixelFont, fontSize = 9.sp, lineHeight = 16.sp, color = Px.TextDim, textAlign = TextAlign.Center),
-                        )
-                    } else {
-                        SkyView(notes, maxWidth.value, constraints.maxHeight, onOpenIdea)
-                    }
+                    SkyView(notes, maxWidth.value, constraints.maxHeight, onOpenIdea, quill, onRename, onBurn, lanterns)
                 }
+            }
+            BurnLayer(Modifier.matchParentSize())
             }
         }
     }
 }
 
-/** The scrolling sky inside the card: a star and title for each of [notes]. [viewH] px is its window. */
+/** dp from a star's middle to its pen (left) and flame (right), in a row under its title in quill mode: inside the star's cell. */
+internal const val STAR_BADGE_DX = 16f
+
+/** How far (dp) below its star the middle of a note's pen and flame sit: under its title, [titleH] dp tall. */
+internal fun starBadgeDy(titleH: Float, gap: Float = STAR_TITLE_GAP) = gap + titleH + 4f + BADGE_R
+
+/**
+ * The scrolling sky inside the card: a star and title for each of [notes]. [viewH] px is its
+ * window. In [quill] mode the stars tremble and a tap on a pen or a flame renames or burns; a tap elsewhere does what it always does.
+ */
 @Composable
-private fun SkyView(notes: List<Idea>, w: Float, viewH: Int, onOpenIdea: (Idea, Offset) -> Unit) {
+private fun SkyView(
+    notes: List<Idea>, w: Float, viewH: Int, onOpenIdea: (Idea, Offset) -> Unit,
+    quill: Boolean, onRename: (Idea) -> Unit, onBurn: (Idea, Rect) -> Unit, lanterns: Boolean,
+) {
+    val gap = if (lanterns) LANTERN_TITLE_GAP else STAR_TITLE_GAP
     val density = LocalDensity.current.density
     val u = rememberRotPxSize()
     val time = rememberRotTime()
     val measurer = rememberTextMeasurer(cacheSize = 0)
     val pageFont = PageFont // composable getter, read outside remember
-    val sky = remember(notes, w) { skyLayout(IntArray(notes.size) { notes[it].uid.hashCode() }, w) }
+    val viewDp = viewH / density
+    val sky = remember(notes, w, viewDp, gap) { skyLayout(IntArray(notes.size) { notes[it].uid.hashCode() }, w, viewDp, gap) }
     val titles = remember(sky, density) {
         notes.map { i ->
             measurer.measure(
@@ -213,19 +241,35 @@ private fun SkyView(notes: List<Idea>, w: Float, viewH: Int, onOpenIdea: (Idea, 
         Canvas(
             Modifier.fillMaxWidth().height(sky.h.dp)
                 .onGloballyPositioned { origin = it.positionInRoot() }
-                .pointerInput(sky, titles) {
+                .pointerInput(sky, titles, quill) {
                     detectTapGestures { tap ->
                         val d = density
+                        if (quill) { // a pen or a flame first: the nearest within reach
+                            var bi = -1; var flame = false; var bd = BADGE_HIT * d
+                            for (j in notes.indices) for (side in 0..1) {
+                                val s = sky.stars[j]
+                                val dd = (Offset((s.x + if (side == 0) -STAR_BADGE_DX else STAR_BADGE_DX) * d, s.y * d + starBadgeDy(titles[j].size.height / d, gap) * d) - tap).getDistance()
+                                if (dd < bd) { bd = dd; bi = j; flame = side == 1 }
+                            }
+                            if (bi >= 0) {
+                                val c = origin + Offset(sky.stars[bi].x * d, sky.stars[bi].y * d)
+                                if (flame) onBurn(notes[bi], Rect(c.x - 36f * d, c.y - 16f * d, c.x + 36f * d, c.y + 56f * d)) else onRename(notes[bi])
+                                return@detectTapGestures
+                            }
+                        }
                         // a star, or its title
                         var best = -1; var bestD = 22.dp.toPx()
                         sky.stars.forEachIndexed { j, s ->
                             val at = Offset(s.x * d, s.y * d)
-                            val dist = (at - tap).getDistance()
+                            val dist = (at + Offset(0f, if (lanterns) LANTERN_DY * d else 0f) - tap).getDistance()
                             val tl = titles[j].size
-                            val inTitle = tap.x in at.x - tl.width / 2f..at.x + tl.width / 2f && tap.y in at.y + STAR_TITLE_GAP * d..at.y + STAR_TITLE_GAP * d + tl.height
+                            val inTitle = tap.x in at.x - tl.width / 2f..at.x + tl.width / 2f && tap.y in at.y + gap * d..at.y + gap * d + tl.height
                             if (dist <= bestD || (best < 0 && inTitle)) { best = j; bestD = min(bestD, dist) }
                         }
-                        if (best >= 0) { val s = sky.stars[best]; onOpenIdea(notes[best], origin + Offset(s.x * d, s.y * d)) }
+                        if (best >= 0) {
+                            val at = origin + Offset(sky.stars[best].x * d, sky.stars[best].y * d)
+                            onOpenIdea(notes[best], at)
+                        }
                     }
                 },
         ) {
@@ -244,12 +288,21 @@ private fun SkyView(notes: List<Idea>, w: Float, viewH: Int, onOpenIdea: (Idea, 
                 val y = s.y * density
                 if (y < top || y > bottom) return@forEachIndexed
                 val x = s.x * density
-                val idea = notes[j]
-                val ph = (idea.uid.hashCode() and 0xFFFF) / 65536f * TAU
-                val sx = snap(x + sin(t * 0.23f + ph) * u - u / 2f); val sy = snap(y + cos(t * 0.19f + ph * 1.7f) * u - u / 2f)
-                star(sx, sy, u, 0.5f + 0.5f * sin(t * 1.3f + ph), idea.done)
                 val tl = titles[j]
-                drawText(tl, topLeft = Offset(x - tl.size.width / 2f, y + STAR_TITLE_GAP * density))
+                val idea = notes[j]
+                val seed = idea.uid.hashCode()
+                val ph = (seed and 0xFFFF) / 65536f * TAU
+                val wob = if (quill) quillWobble(t, seed) else 0f
+                val sx = snap(x + sin(t * 0.23f + ph) * u - u / 2f + wob * 0.6f * u); val sy = snap(y + cos(t * 0.19f + ph * 1.7f) * u - u / 2f)
+                if (lanterns) lantern(sx, sy + LANTERN_DY * density, u, 0.5f + 0.5f * sin(t * 2.3f + ph)) else star(sx, sy, u, 0.5f + 0.5f * sin(t * 1.3f + ph), idea.done)
+                val top = y + gap * density
+                if (quill) withTransform({ rotate(wob, Offset(x, top)) }) { drawText(tl, topLeft = Offset(x - tl.size.width / 2f, top)) }
+                else drawText(tl, topLeft = Offset(x - tl.size.width / 2f, top))
+                if (quill) {
+                    val by = y + starBadgeDy(tl.size.height / density, gap) * density
+                    quillBadge(Offset(x - STAR_BADGE_DX * density, by), BADGE_R * density, false)
+                    quillBadge(Offset(x + STAR_BADGE_DX * density, by), BADGE_R * density, true)
+                }
             }
         }
     }
@@ -265,5 +318,17 @@ private fun DrawScope.star(x: Float, y: Float, u: Float, tw: Float, done: Boolea
         val c = Color(0xFFD6C8FF).copy(alpha = (0.75f + 0.25f * tw) * (1f - k / (arm + 1f)))
         drawRect(c, Offset(x - k * u, y), Size(u, u)); drawRect(c, Offset(x + k * u, y), Size(u, u))
         drawRect(c, Offset(x, y - k * u), Size(u, u)); drawRect(c, Offset(x, y + k * u), Size(u, u))
+    }
+}
+
+/** A pixel lantern ([LANTERN_ROWS]) centred on ([cx], [cy]), [u] px a pixel, its paper flickering with [fl] 0..1, a soft glow. */
+private fun DrawScope.lantern(cx: Float, cy: Float, u: Float, fl: Float) {
+    val x0 = cx - LANTERN_W * u / 2f; val y0 = cy - LANTERN_H * u / 2f
+    drawCircle(Color(0xFF9C84FF).copy(alpha = 0.10f + 0.06f * fl), 7f * u, Offset(cx, cy - u))
+    LANTERN_ROWS.forEachIndexed { y, row ->
+        row.forEachIndexed { x, ch ->
+            val rgb = lanternRgb(ch)
+            if (rgb >= 0) drawRect(Color(0xFF000000.toInt() or rgb).copy(alpha = if (ch == 'W' || ch == 'F') 0.8f + 0.2f * fl else 1f), Offset(x0 + x * u, y0 + y * u), Size(u, u))
+        }
     }
 }

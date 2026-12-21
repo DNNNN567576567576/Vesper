@@ -20,26 +20,27 @@ interface SyncRow {
 @Serializable data class SyncLobe(override val uid: String, override val syncAt: Long, val name: String, val colorIndex: Int, val slot: Int) : SyncRow
 @Serializable data class SyncBranch(override val uid: String, override val syncAt: Long, val lobeUid: String, val name: String) : SyncRow
 @Serializable data class SyncIdea(override val uid: String, override val syncAt: Long, val lobeUid: String, val title: String, val body: String, val noteUid: String? = null, val updatedAt: Long, val branchUid: String? = null, val link: String? = null, val done: Boolean = false) : SyncRow
-@Serializable data class SyncPlan(override val uid: String, override val syncAt: Long, val day: Long, val text: String, val done: Boolean, val createdAt: Long) : SyncRow
 @Serializable data class SyncGoal(override val uid: String, override val syncAt: Long, val name: String, val position: Int, val createdAt: Long, val updatedAt: Long) : SyncRow
-@Serializable data class SyncStep(override val uid: String, override val syncAt: Long, val goalUid: String, val title: String, val note: String = "", val done: Boolean = false, val day: Long? = null, val position: Int, val createdAt: Long, val updatedAt: Long) : SyncRow
 @Serializable data class SyncBibleCard(override val uid: String, override val syncAt: Long, val name: String, val note: String = "", val kind: String = "person", val x: Float, val y: Float, val locked: Boolean = false,
     val thoughts: String = "", val nameKa: String = "", val noteKa: String = "", val thoughtsKa: String = "",
     val moments: String = "", val momentsKa: String = "") : SyncRow
 @Serializable data class SyncBibleLink(override val uid: String, override val syncAt: Long, val fromUid: String, val toUid: String, val label: String, val labelKa: String = "") : SyncRow
 @Serializable data class SyncDailyLog(override val uid: String, override val syncAt: Long, val itemUid: String, val date: String, val done: Boolean) : SyncRow
+@Serializable data class SyncGoalLog(override val uid: String, override val syncAt: Long, val goalUid: String, val date: String, val done: Boolean) : SyncRow
 @Serializable data class SyncTomb(val tbl: String, val uid: String, val deletedAt: Long)
 
 /**
  * 2 added groups, links and done; 3 the learn brain's goals and steps; 4 the Bible canvas's cards and links; 5 the daily log;
- * 6 a card's thoughts and Georgian texts and a link's Georgian label; 7 a card's big moments. Bump it whenever an older build would silently drop part of a row.
+ * 6 a card's thoughts and Georgian texts and a link's Georgian label; 7 a card's big moments; 8 the learn log; 9 drops plans and
+ * steps (an 8 would keep pushing rows nobody reads, so it is made to stop). Bump it whenever an older build would silently drop part of a row.
  */
-const val SNAPSHOT_VERSION = 7
+const val SNAPSHOT_VERSION = 9
 
 /**
- * The oldest snapshot that merges whole: its rows carry every field of every table it has. 3, 4 and 5 only added tables, so a 2
- * simply holds no goals, steps, Bible cards or daily log, and merging it can't touch ours (only tombstones delete). A 1 lacks groups, links and done.
+ * The oldest snapshot that merges whole: its rows carry every field of every table it has. 3, 4, 5 and 8 only added tables, so a 2
+ * simply holds no goals, Bible cards, daily log or learn log, and merging it can't touch ours (only tombstones delete). A 1 lacks groups, links and done.
  * 6 and 7 added Bible fields; [merge] lends an older file's cards and links our values for them, so they are never blanked.
+ * Plans and steps in a file from before 9 (rows and tombstones) are ignored, see [RETIRED_TABLES].
  */
 const val MERGEABLE_VERSION = 2
 
@@ -57,21 +58,23 @@ data class Snapshot(
     val lobes: List<SyncLobe> = emptyList(),
     val branches: List<SyncBranch> = emptyList(),
     val ideas: List<SyncIdea> = emptyList(),
-    val plans: List<SyncPlan> = emptyList(),
     val tombstones: List<SyncTomb> = emptyList(),
     val goals: List<SyncGoal> = emptyList(),
-    val steps: List<SyncStep> = emptyList(),
     val bibleCards: List<SyncBibleCard> = emptyList(),
     val bibleLinks: List<SyncBibleLink> = emptyList(),
     val dailyLog: List<SyncDailyLog> = emptyList(),
+    val goalLog: List<SyncGoalLog> = emptyList(),
 ) {
-    val rows: List<SyncRow> get() = notes + tasks + lobes + branches + ideas + plans + goals + steps + bibleCards + bibleLinks + dailyLog
+    val rows: List<SyncRow> get() = notes + tasks + lobes + branches + ideas + goals + bibleCards + bibleLinks + dailyLog + goalLog
 }
+
+/** Synced before snapshot 9, gone since: an older file's tombstones for them are valid and dropped unread (its rows aren't decoded at all). */
+private val RETIRED_TABLES = setOf("plans", "steps")
 
 /** Refuses a snapshot that could not have come from a healthy device, before anything is written. */
 fun Snapshot.validate() {
     if (v > SNAPSHOT_VERSION) throw SyncException("Your other device runs a newer Vesper. Update this one to keep syncing.")
-    if (rows.any { it.uid.isEmpty() || it.syncAt <= 0 } || tombstones.any { it.uid.isEmpty() || it.tbl !in SYNCED_TABLES }) {
+    if (rows.any { it.uid.isEmpty() || it.syncAt <= 0 } || tombstones.any { it.uid.isEmpty() || (it.tbl !in SYNCED_TABLES && it.tbl !in RETIRED_TABLES) }) {
         throw SyncException("The copy on Drive is damaged. Nothing was changed.")
     }
 }
@@ -128,7 +131,7 @@ fun copyUid(uid: String, syncAt: Long) = "$uid~$syncAt"
 
 /**
  * Pure merge of [remote] into [local]; the result is what [local] must become, equal to [local] when there is nothing
- * to do. [seen] holds the syncAt last seen from a peer per "notes:uid" / "ideas:uid" / "plans:uid", see [seenAfter].
+ * to do. [seen] holds the syncAt last seen from a peer per "notes:uid" / "ideas:uid" / "bible_cards:uid", see [seenAfter].
  * [pushedUpTo] is the newest syncAt this device has pushed: a local row above it was never seen by the peer, so a delete
  * can't have meant that version, however late it was. Such a row outlives its tombstone. A restore resets this to 0, which
  * is what keeps restored rows through the peers' older deletes. [sent] holds our pushed versions, see [sentAfter].
@@ -149,7 +152,7 @@ fun merge(local: Snapshot, remote: Snapshot, seen: Map<String, Long>, pushedUpTo
             bibleCards = remote.bibleCards.map { r -> cards[r.uid]?.let { r.copy(moments = it.moments, momentsKa = it.momentsKa) } ?: r }), seen, pushedUpTo, sent)
     }
     val tie = remote.deviceId > local.deviceId
-    val tombs: Tombs = (local.tombstones + remote.tombstones).groupBy({ it.tbl to it.uid }, { it.deletedAt }).mapValues { it.value.max() }
+    val tombs: Tombs = (local.tombstones + remote.tombstones).filter { it.tbl in SYNCED_TABLES }.groupBy({ it.tbl to it.uid }, { it.deletedAt }).mapValues { it.value.max() }
 
     fun <T : SyncRow> List<T>.keepUnseen(tbl: String, stamp: T.(Long) -> T) = map { r ->
         val deletedAt = tombs[tbl to r.uid]
@@ -158,7 +161,6 @@ fun merge(local: Snapshot, remote: Snapshot, seen: Map<String, Long>, pushedUpTo
 
     val noteCopies = conflictCopies("notes", local.notes, remote.notes, seen, sent, tie, { it.title to it.content }) { n, uid -> n.copy(uid = uid, title = copyTitle(n.title)) }
     val ideaCopies = conflictCopies("ideas", local.ideas, remote.ideas, seen, sent, tie, { Triple(it.title, it.body, it.link) }) { i, uid -> i.copy(uid = uid, title = copyTitle(i.title)) }
-    val planCopies = conflictCopies("plans", local.plans, remote.plans, seen, sent, tie, { it.text }) { p, uid -> p.copy(uid = uid, text = copyTitle(p.text)) }
     // Only the names, notes and thoughts are text: a card moved, locked or turned into a thing on one side is no conflict, last writer wins.
     // The copy sits a little below right of its card, so both show; a Georgian name, when written, is marked too.
     val cardCopies = conflictCopies("bible_cards", local.bibleCards, remote.bibleCards, seen, sent, tie, { listOf(it.name, it.note, it.thoughts, it.nameKa, it.noteKa, it.thoughtsKa, it.moments, it.momentsKa) }) { c, uid ->
@@ -171,25 +173,21 @@ fun merge(local: Snapshot, remote: Snapshot, seen: Map<String, Long>, pushedUpTo
     val tasks = resolve("tasks", local.tasks.keepUnseen("tasks") { copy(syncAt = it) }, remote.tasks, tombs, tie)
     val lobes = resolve("lobes", local.lobes.keepUnseen("lobes") { copy(syncAt = it) }, remote.lobes, tombs, tie)
     val branches = resolve("branches", local.branches.keepUnseen("branches") { copy(syncAt = it) }, remote.branches, tombs, tie)
-    val plans = resolve("plans", local.plans.keepUnseen("plans") { copy(syncAt = it) }, (planCopies + remote.plans).associateBy { it.uid }.values.toList(), tombs, tie)
-    // Goals and steps: last writer wins, no conflict copies (a step is a short title, a goal a name).
+    // Goals: last writer wins, no conflict copies (a goal is a name).
     val goals = resolve("goals", local.goals.keepUnseen("goals") { copy(syncAt = it) }, remote.goals, tombs, tie)
-    val steps = resolve("steps", local.steps.keepUnseen("steps") { copy(syncAt = it) }, remote.steps, tombs, tie)
     val cards = resolve("bible_cards", local.bibleCards.keepUnseen("bible_cards") { copy(syncAt = it) }, (cardCopies + remote.bibleCards).associateBy { it.uid }.values.toList(), tombs, tie)
     // Links: last writer wins (a label is a word or two). A link never brings a deleted card back: it goes with it, never dangling.
     val links = resolve("bible_links", local.bibleLinks.keepUnseen("bible_links") { copy(syncAt = it) }, remote.bibleLinks, tombs, tie)
     links.live.values.removeAll { it.fromUid !in cards.live || it.toUid !in cards.live }
     // The daily log: one row per item and day under the same uid on every device, so the last tick wins and nothing is ever copied.
     val log = resolve("daily_log", local.dailyLog.keepUnseen("daily_log") { copy(syncAt = it) }, remote.dailyLog, tombs, tie)
+    // The learn log: the same rule. A row whose goal is gone stays (the tracker skips it), so it never revives the goal.
+    val learned = resolve("goal_log", local.goalLog.keepUnseen("goal_log") { copy(syncAt = it) }, remote.goalLog, tombs, tie)
 
     // A surviving child keeps its parent: the parent is stamped just past its tombstone, the same on both devices.
     for (uid in (ideas.live.values.map { it.lobeUid } + branches.live.values.map { it.lobeUid }).toSet() - lobes.live.keys) {
         val lobe = lobes.dead[uid] ?: throw SyncException("The copy on Drive is damaged. Nothing was changed.")
         lobes.live[uid] = lobe.copy(syncAt = maxOf(lobe.syncAt, tombs.getValue("lobes" to uid) + 1))
-    }
-    for (uid in steps.live.values.map { it.goalUid }.toSet() - goals.live.keys) {
-        val goal = goals.dead[uid] ?: throw SyncException("The copy on Drive is damaged. Nothing was changed.")
-        goals.live[uid] = goal.copy(syncAt = maxOf(goal.syncAt, tombs.getValue("goals" to uid) + 1))
     }
     // An idea never brings a deleted group back, it lands directly on the lobe. An idea whose group moved to another lobe meanwhile follows it.
     // The new stamp keeps the write quiet and is the same on both devices.
@@ -218,11 +216,11 @@ fun merge(local: Snapshot, remote: Snapshot, seen: Map<String, Long>, pushedUpTo
         lobes.live[l.uid] = l.copy(slot = slot, syncAt = l.syncAt + 1)
     }
 
-    val live = mapOf("notes" to notes.live.keys, "tasks" to tasks.live.keys, "lobes" to lobes.live.keys, "branches" to branches.live.keys, "ideas" to ideas.live.keys, "plans" to plans.live.keys,
-        "goals" to goals.live.keys, "steps" to steps.live.keys, "bible_cards" to cards.live.keys, "bible_links" to links.live.keys, "daily_log" to log.live.keys)
+    val live = mapOf("notes" to notes.live.keys, "tasks" to tasks.live.keys, "lobes" to lobes.live.keys, "branches" to branches.live.keys, "ideas" to ideas.live.keys,
+        "goals" to goals.live.keys, "bible_cards" to cards.live.keys, "bible_links" to links.live.keys, "daily_log" to log.live.keys, "goal_log" to learned.live.keys)
     return local.copy(
-        notes = notes.rows(), tasks = tasks.rows(), lobes = lobes.rows(), branches = branches.rows(), ideas = ideas.rows(), plans = plans.rows(),
-        goals = goals.rows(), steps = steps.rows(), bibleCards = cards.rows(), bibleLinks = links.rows(), dailyLog = log.rows(),
+        notes = notes.rows(), tasks = tasks.rows(), lobes = lobes.rows(), branches = branches.rows(), ideas = ideas.rows(),
+        goals = goals.rows(), bibleCards = cards.rows(), bibleLinks = links.rows(), dailyLog = log.rows(), goalLog = learned.rows(),
         // A live row's tombstone goes away (revive); the rest are kept forever so a long-offline device can't bring rows back.
         tombstones = tombs.filterKeys { (t, u) -> u !in live.getValue(t) }.map { (k, at) -> SyncTomb(k.first, k.second, at) }.sortedWith(compareBy({ it.tbl }, { it.uid })),
     )
@@ -234,12 +232,12 @@ fun merge(local: Snapshot, remote: Snapshot, seen: Map<String, Long>, pushedUpTo
  * shortcut: keeps the last 20 per row (no peer ever answering would grow it forever); an echo older than that makes one needless copy.
  */
 fun sentAfter(sent: Map<String, List<Long>>, seen: Map<String, Long>, pushed: Snapshot): Map<String, List<Long>> =
-    (pushed.notes.map { "notes:${it.uid}" to it.syncAt } + pushed.ideas.map { "ideas:${it.uid}" to it.syncAt } + pushed.plans.map { "plans:${it.uid}" to it.syncAt } +
+    (pushed.notes.map { "notes:${it.uid}" to it.syncAt } + pushed.ideas.map { "ideas:${it.uid}" to it.syncAt } +
         pushed.bibleCards.map { "bible_cards:${it.uid}" to it.syncAt })
         .mapNotNull { (k, at) -> (sent[k].orEmpty() + at).distinct().filter { it > (seen[k] ?: Long.MIN_VALUE) }.takeLast(20).takeIf { it.isNotEmpty() }?.let { k to it } }
         .toMap()
 
 /** [seen] after merging [remote]: remembers the peer's versions, never our own, so an unsent local edit still counts as changed. */
 fun seenAfter(seen: Map<String, Long>, remote: Snapshot): Map<String, Long> =
-    seen + remote.notes.map { "notes:${it.uid}" to it.syncAt } + remote.ideas.map { "ideas:${it.uid}" to it.syncAt } + remote.plans.map { "plans:${it.uid}" to it.syncAt } +
+    seen + remote.notes.map { "notes:${it.uid}" to it.syncAt } + remote.ideas.map { "ideas:${it.uid}" to it.syncAt } +
         remote.bibleCards.map { "bible_cards:${it.uid}" to it.syncAt }

@@ -17,7 +17,6 @@ internal fun easeOut(p: Float): Float { val q = 1f - p.coerceIn(0f, 1f); return 
 internal fun hump(p: Float): Float = if (p <= 0f || p >= 1f) 0f else sin(p * PI.toFloat())
 
 internal const val POP_S = 0.28f
-internal const val DRIFT_S = 0.3f
 internal const val TAP_S = 0.3f
 
 /** A thing's size 0.6 -> 1 over [POP_S] after it appeared [age] seconds ago; 1 once settled. */
@@ -30,8 +29,8 @@ internal fun tapSquish(age: Float): Float = 1f - 0.05f * hump(age / TAP_S)
 internal fun tapGlow(age: Float): Float = hump(age / TAP_S)
 
 /**
- * When each key first showed, so what appears later pops in ([pop]) and what was there when the view opened drifts into place
- * ([drift]). Call [update] once a frame with the keys now shown; it only touches a map, nothing is allocated for known keys.
+ * When each key first showed, so what appears later pops in ([pop]) and what was there when the view opened does not.
+ * Call [update] once a frame with the keys now shown; it only touches a map, nothing is allocated for known keys.
  */
 internal class Births {
     private val born = HashMap<String, Float>()
@@ -49,9 +48,6 @@ internal class Births {
 
     /** 0.6..1: how big a key is that appeared after the view opened. */
     fun pop(k: String, t: Float): Float = if (initial(k)) 1f else popScale(age(k, t))
-
-    /** 0..1: how far a key that was there when the view opened has drifted into place. */
-    fun drift(k: String, t: Float): Float = if (initial(k)) easeOut(age(k, t) / DRIFT_S) else 1f
 }
 
 private val ASH = intArrayOf(0xB69AFF, 0xE6DCFF, 0x7F66E6, 0x4A3478)

@@ -2,12 +2,10 @@ package app.vesper.desktop
 
 import androidx.room.Room
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
-import app.vesper.DesktopShrineMedia
 import app.vesper.DesktopSyncPlatform
 import app.vesper.DesktopVault
 import app.vesper.PropertiesSettings
 import app.vesper.Settings
-import app.vesper.ShrineMedia
 import app.vesper.Vault
 import app.vesper.VesperHost
 import app.vesper.data.AppDatabase
@@ -31,7 +29,6 @@ class DesktopHost(dir: File) : VesperHost {
 
     override val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     override val settings: Settings = PropertiesSettings(File(dir, "settings.properties"))
-    override val shrineMedia: ShrineMedia = DesktopShrineMedia
     override val vault: Vault = DesktopVault
     override val sync by lazy { SyncManager(db, appScope, DesktopSyncPlatform(File(dir, "sync")), ::reportError) }
 

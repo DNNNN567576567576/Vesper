@@ -34,15 +34,12 @@ class AnimTest {
         assertEquals(1f, tapGlow(TAP_S / 2f), 1e-4f)
     }
 
-    @Test fun birthsPopNewKeysAndDriftOldOnes() {
+    @Test fun birthsPopNewKeysOnly() {
         val b = Births()
         b.update(listOf("a", "b"), 1f)
-        assertEquals(1f, b.pop("a", 1f), 0f) // there at the start: no pop, a drift instead
-        assertEquals(0f, b.drift("a", 1f), 1e-6f)
-        assertEquals(1f, b.drift("a", 1f + DRIFT_S), 1e-6f)
+        assertEquals(1f, b.pop("a", 1f), 0f) // there at the start: no pop
         b.update(listOf("a", "b", "c"), 5f)
         assertEquals(0.6f, b.pop("c", 5f), 1e-6f)
         assertEquals(1f, b.pop("c", 6f), 1e-6f)
-        assertEquals(1f, b.drift("c", 5f), 0f)
     }
 }

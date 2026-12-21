@@ -25,7 +25,7 @@ import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.round
 
-// Shared low-res pixel art helpers (paper, glow, dither) for the Brain, Learn, Moons, Shrine and button art.
+// Shared low-res pixel art helpers (paper, glow, dither) for the Brain, Learn, Moons and button art.
 
 /** Device pixels per low-res pixel; matches the Brain map. */
 @Composable

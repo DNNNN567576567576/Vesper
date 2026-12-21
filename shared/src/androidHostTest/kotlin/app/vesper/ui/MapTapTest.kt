@@ -16,10 +16,10 @@ class MapTapTest {
 
     /**
      * A tap detector with onDoubleTap holds every single tap back for the double-tap timeout (300 ms): that was the Brain tab's slowness.
-     * The map, the brain card, the Daily card and the learn and tasks worlds must use single-tap detection only.
+     * The map, the brain card, the Daily card and the learn card must use single-tap detection only.
      */
     @Test fun noDoubleTapDetectorOnTheBrainTab() {
-        for (f in listOf("Brain.kt", "BrainCard.kt", "DailyCard.kt", "Worlds.kt", "BrainLabels.kt")) {
+        for (f in listOf("Brain.kt", "BrainCard.kt", "DailyCard.kt", "LearnCard.kt", "Worlds.kt", "BrainLabels.kt")) {
             val code = src(f)
             assertFalse("$f still waits for a double-tap", code.contains("onDoubleTap") || code.contains("tapOrDoubleTap"))
         }

@@ -27,7 +27,7 @@ data class Note(
     val updatedAt: Long = System.currentTimeMillis(),
     /** Order in the hand-sorted (manual) list, lowest first. New notes take the lowest value so they land on top. */
     val position: Int = 0,
-    /** Set = this is a page inside the main scroll with that id (one level only); null = a top-level scroll. */
+    /** Set = a page under the note with that id (one level only); null = a top-level note. */
     val parentId: Long? = null,
     /** Sync identity, the same on every device. Rows from before v9 got '<table>-<id>'; see [MIGRATION_8_9]. */
     @ColumnInfo(defaultValue = "''") val uid: String = newUid(),
@@ -47,45 +47,11 @@ data class Task(
     @ColumnInfo(defaultValue = "0") val syncAt: Long = 0,
 )
 
+/** Notes and tasks are pre-3.0 data: [app.vesper.importLegacy] reads them through [SyncDao]; only the editor's fallback still writes a note. */
 @Dao
 interface NoteDao {
-    @Query("SELECT * FROM notes ORDER BY updatedAt DESC, id DESC")
-    fun observeAll(): Flow<List<Note>>
-
-    @Query("SELECT * FROM notes WHERE id = :id")
-    suspend fun get(id: Long): Note?
-
     @Insert
     suspend fun insert(note: Note): Long
-
-    /** Edits text only, so the manual [Note.position] survives. */
-    @Query("UPDATE notes SET title = :title, content = :content, updatedAt = :at WHERE id = :id")
-    suspend fun updateText(id: Long, title: String, content: String, at: Long)
-
-    @Query("UPDATE notes SET position = :position WHERE id = :id")
-    suspend fun setPosition(id: Long, position: Int)
-
-    /** One statement, so a main scroll and all its pages go together. */
-    @Query("DELETE FROM notes WHERE id = :id OR parentId = :id")
-    suspend fun delete(id: Long)
-}
-
-@Dao
-interface TaskDao {
-    @Query("SELECT * FROM tasks WHERE snuffedAt IS NULL ORDER BY id ASC")
-    fun observeLit(): Flow<List<Task>>
-
-    @Query("SELECT * FROM tasks WHERE snuffedAt IS NOT NULL ORDER BY snuffedAt DESC")
-    fun observeSnuffed(): Flow<List<Task>>
-
-    @Insert
-    suspend fun insert(task: Task): Long
-
-    @Query("UPDATE tasks SET snuffedAt = :at WHERE id = :id")
-    suspend fun snuff(id: Long, at: Long)
-
-    @Query("UPDATE tasks SET snuffedAt = NULL WHERE id = :id")
-    suspend fun relight(id: Long)
 }
 
 /** A region of the Brain map (a "sub-brain"). Placed automatically around the core by [slot]. */
@@ -158,9 +124,6 @@ interface BrainDao {
     @Insert
     suspend fun insertLobe(lobe: Lobe): Long
 
-    @Query("DELETE FROM lobes WHERE id = :id")
-    suspend fun deleteLobe(id: Long)
-
     @Query("SELECT EXISTS(SELECT 1 FROM lobes WHERE id = :id)")
     suspend fun lobeExists(id: Long): Boolean
 
@@ -182,13 +145,6 @@ interface BrainDao {
     @Query("UPDATE ideas SET lobeId = :lobeId, branchId = :branchId, updatedAt = :at WHERE id = :id")
     suspend fun moveIdea(id: Long, lobeId: Long, branchId: Long?, at: Long)
 
-    /** A group moving worlds: the group row and every note in it follow, so the update triggers stamp them all for sync. */
-    @Query("UPDATE branches SET lobeId = :lobeId WHERE id = :id")
-    suspend fun moveBranch(id: Long, lobeId: Long)
-
-    @Query("UPDATE ideas SET lobeId = :lobeId, updatedAt = :at WHERE branchId = :branchId")
-    suspend fun moveBranchIdeas(branchId: Long, lobeId: Long, at: Long)
-
     @Query("SELECT * FROM branches WHERE id = :id")
     suspend fun getBranch(id: Long): Branch?
 
@@ -205,15 +161,8 @@ interface BrainDao {
     @Query("UPDATE ideas SET done = 0, syncAt = :before WHERE done = 1 AND syncAt < :before AND lobeId IN (:lobeIds)")
     suspend fun clearDoneBefore(lobeIds: List<Long>, before: Long): Int
 
-    @Insert
-    suspend fun insertBranch(branch: Branch): Long
-
     @Query("SELECT EXISTS(SELECT 1 FROM branches WHERE id = :id)")
     suspend fun branchExists(id: Long): Boolean
-
-    /** Its ideas stay, directly on the lobe. */
-    @Query("DELETE FROM branches WHERE id = :id")
-    suspend fun deleteBranch(id: Long)
 
     @Query("DELETE FROM ideas WHERE id = :id")
     suspend fun deleteIdea(id: Long)
@@ -251,84 +200,7 @@ data class DailyLog(
 
 fun dailyLogUid(itemUid: String, date: String) = "$itemUid@$date"
 
-/** One entry in the Shrine feed: optional text, optional photo or video. [imagePath]/[videoPath] are file names inside `filesDir/shrine`. */
-@Entity(tableName = "posts")
-data class Post(
-    @PrimaryKey(autoGenerate = true) val id: Long = 0,
-    val text: String? = null,
-    val imagePath: String? = null,
-    val videoPath: String? = null,
-    val createdAt: Long = System.currentTimeMillis(),
-    val editedAt: Long? = null,
-)
-
-@Dao
-interface PostDao {
-    @Query("SELECT * FROM posts ORDER BY createdAt ASC, id ASC")
-    fun observeAll(): Flow<List<Post>>
-
-    @Query("SELECT * FROM posts WHERE id = :id")
-    suspend fun get(id: Long): Post?
-
-    @Insert
-    suspend fun insert(post: Post): Long
-
-    @Update
-    suspend fun update(post: Post)
-
-    @Query("DELETE FROM posts WHERE id = :id")
-    suspend fun delete(id: Long)
-}
-
-/** A plan for one local day. [day] is `LocalDate.toEpochDay()`. */
-@Entity(tableName = "plans", indices = [Index("day"), Index(value = ["uid"], unique = true)])
-data class Plan(
-    @PrimaryKey(autoGenerate = true) val id: Long = 0,
-    val day: Long,
-    val text: String,
-    val done: Boolean = false,
-    val createdAt: Long = System.currentTimeMillis(),
-    /** Sync identity, the same on every device. Rows from before v9 got '<table>-<id>'; see [MIGRATION_8_9]. */
-    @ColumnInfo(defaultValue = "''") val uid: String = newUid(),
-    /** Sync clock (epoch ms), kept current by the [syncTriggerSql] triggers; 0 = stamped on insert. Not shown in the UI. */
-    @ColumnInfo(defaultValue = "0") val syncAt: Long = 0,
-)
-
-/** A Brain lobe marked as the focus of one day. Removed automatically when the lobe is deleted. */
-@Entity(
-    tableName = "day_focus",
-    primaryKeys = ["day", "lobeId"],
-    foreignKeys = [ForeignKey(Lobe::class, ["id"], ["lobeId"], onDelete = ForeignKey.CASCADE)],
-    indices = [Index("lobeId")],
-)
-data class DayFocus(
-    val day: Long,
-    val lobeId: Long,
-)
-
-@Dao
-interface MoonsDao {
-    @Query("SELECT * FROM plans ORDER BY createdAt ASC, id ASC")
-    fun observeAllPlans(): Flow<List<Plan>>
-
-    @Insert
-    suspend fun insertPlan(plan: Plan): Long
-
-    // Single columns: a whole-row write from a held copy would put back whatever sync changed since.
-    @Query("UPDATE plans SET done = :done WHERE id = :id")
-    suspend fun setPlanDone(id: Long, done: Boolean)
-
-    @Query("UPDATE plans SET text = :text WHERE id = :id")
-    suspend fun setPlanText(id: Long, text: String)
-
-    @Query("SELECT * FROM day_focus")
-    fun observeFocus(): Flow<List<DayFocus>>
-
-    @Insert(onConflict = androidx.room.OnConflictStrategy.IGNORE)
-    suspend fun insertFocus(focus: DayFocus)
-}
-
-/** A learning goal: a moon round the learn brain. [updatedAt] is its own last edit; its steps carry theirs, see [app.vesper.ui.goalTouchedAt]. */
+/** A learning goal: a moon round the learn brain. [updatedAt] is its own last edit; a day learned in [GoalLog] also keeps it bright, see [app.vesper.ui.goalTouchedAt]. */
 @Entity(tableName = "goals", indices = [Index(value = ["uid"], unique = true)])
 data class Goal(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -341,41 +213,15 @@ data class Goal(
     @ColumnInfo(defaultValue = "0") val syncAt: Long = 0,
 )
 
-/** One step on a goal's path. [day] is `LocalDate.toEpochDay()`, null = no day. Deleting the goal deletes its steps. */
-@Entity(
-    tableName = "steps",
-    foreignKeys = [ForeignKey(Goal::class, ["id"], ["goalId"], onDelete = ForeignKey.CASCADE)],
-    indices = [Index("goalId"), Index("day"), Index(value = ["uid"], unique = true)],
-)
-data class Step(
-    @PrimaryKey(autoGenerate = true) val id: Long = 0,
-    val goalId: Long,
-    val title: String,
-    val note: String = "",
-    val done: Boolean = false,
-    val day: Long? = null,
-    /** Order on the path, lowest first. */
-    val position: Int = 0,
-    val createdAt: Long = System.currentTimeMillis(),
-    /** Made, edited or done: what keeps its goal bright. */
-    val updatedAt: Long = System.currentTimeMillis(),
-    @ColumnInfo(defaultValue = "''") val uid: String = newUid(),
-    @ColumnInfo(defaultValue = "0") val syncAt: Long = 0,
-)
-
 @Dao
 interface LearnDao {
     @Query("SELECT * FROM goals ORDER BY position ASC, id ASC")
     fun observeGoals(): Flow<List<Goal>>
 
-    @Query("SELECT * FROM steps ORDER BY goalId ASC, position ASC, id ASC")
-    fun observeSteps(): Flow<List<Step>>
-
     @Query("SELECT IFNULL(MAX(position), -1) + 1 FROM goals")
     suspend fun nextGoalPosition(): Int
 
     @Insert suspend fun insertGoal(goal: Goal): Long
-    @Insert suspend fun insertStep(step: Step): Long
 
     // Named columns only: a whole-row write from a held copy would put back whatever sync changed since.
     @Query("UPDATE goals SET name = :name, updatedAt = :at WHERE id = :id")
@@ -384,12 +230,34 @@ interface LearnDao {
     @Query("DELETE FROM goals WHERE id = :id")
     suspend fun deleteGoal(id: Long)
 
-    @Query("UPDATE steps SET done = :done, updatedAt = :at WHERE id = :id")
-    suspend fun setStepDone(id: Long, done: Boolean, at: Long)
+    /** A goal's learn log goes with it (each row tombstoned by its trigger, so peers drop it too). */
+    @Query("DELETE FROM goal_log WHERE goalUid = (SELECT uid FROM goals WHERE id = :id)")
+    suspend fun deleteLogOf(id: Long)
 
-    @Query("DELETE FROM steps WHERE id = :id")
-    suspend fun deleteStep(id: Long)
+    // The learn log: one row per goal per day under [goalLogUid], as the daily log, so two devices marking the same day write one row.
+    @Query("INSERT OR IGNORE INTO goal_log (uid, goalUid, date, done, syncAt) VALUES (:uid, :goalUid, :date, :done, 0)")
+    suspend fun insertLogIfMissing(uid: String, goalUid: String, date: String, done: Boolean)
+
+    /** Only a real change is written, so a repeated tap never bumps the row's sync stamp. */
+    @Query("UPDATE goal_log SET done = :done WHERE uid = :uid AND done <> :done")
+    suspend fun setLogDone(uid: String, done: Boolean)
+
+    @Query("SELECT * FROM goal_log WHERE done = 1 ORDER BY date ASC, goalUid ASC")
+    fun observeLearned(): Flow<List<GoalLog>>
 }
+
+/** One goal learned (or not) on one local day ([date], yyyy-MM-dd): the learn tracker's history. Synced like [DailyLog]; no FK. */
+@Entity(tableName = "goal_log", indices = [Index(value = ["uid"], unique = true), Index("date")])
+data class GoalLog(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val goalUid: String,
+    val date: String,
+    val done: Boolean,
+    @ColumnInfo(defaultValue = "''") val uid: String = goalLogUid(goalUid, date),
+    @ColumnInfo(defaultValue = "0") val syncAt: Long = 0,
+)
+
+fun goalLogUid(goalUid: String, date: String) = "$goalUid@$date"
 
 /** A card on the Bible canvas: a person (a plain box) or a thing or event ([BIBLE_THING], a rounded dashed box). [x]/[y] is its middle, canvas dp. */
 @Entity(tableName = "bible_cards", indices = [Index(value = ["uid"], unique = true)])
@@ -533,20 +401,20 @@ interface SyncDao {
     @Query("SELECT * FROM lobes") suspend fun lobes(): List<Lobe>
     @Query("SELECT * FROM branches") suspend fun branches(): List<Branch>
     @Query("SELECT * FROM ideas") suspend fun ideas(): List<Idea>
-    @Query("SELECT * FROM plans") suspend fun plans(): List<Plan>
     @Query("SELECT * FROM goals") suspend fun goals(): List<Goal>
-    @Query("SELECT * FROM steps") suspend fun steps(): List<Step>
     @Query("SELECT * FROM bible_cards") suspend fun bibleCards(): List<BibleCard>
     @Query("SELECT * FROM bible_links") suspend fun bibleLinks(): List<BibleLink>
     @Query("SELECT * FROM daily_log") suspend fun dailyLog(): List<DailyLog>
+    @Query("SELECT * FROM goal_log") suspend fun goalLog(): List<GoalLog>
     @Query("SELECT * FROM sync_tombstones") suspend fun tombstones(): List<SyncTombstone>
 
     /** Rises on every change to a synced table, deletes included: the triggers keep each term moving. */
     @Query(
         "SELECT IFNULL((SELECT MAX(syncAt) FROM notes), 0) + IFNULL((SELECT MAX(syncAt) FROM tasks), 0) + IFNULL((SELECT MAX(syncAt) FROM lobes), 0) + " +
-            "IFNULL((SELECT MAX(syncAt) FROM branches), 0) + IFNULL((SELECT MAX(syncAt) FROM ideas), 0) + IFNULL((SELECT MAX(syncAt) FROM plans), 0) + " +
-            "IFNULL((SELECT MAX(syncAt) FROM goals), 0) + IFNULL((SELECT MAX(syncAt) FROM steps), 0) + " +
+            "IFNULL((SELECT MAX(syncAt) FROM branches), 0) + IFNULL((SELECT MAX(syncAt) FROM ideas), 0) + " +
+            "IFNULL((SELECT MAX(syncAt) FROM goals), 0) + " +
             "IFNULL((SELECT MAX(syncAt) FROM bible_cards), 0) + IFNULL((SELECT MAX(syncAt) FROM bible_links), 0) + IFNULL((SELECT MAX(syncAt) FROM daily_log), 0) + " +
+            "IFNULL((SELECT MAX(syncAt) FROM goal_log), 0) + " +
             "IFNULL((SELECT MAX(deletedAt) FROM sync_tombstones), 0)",
     )
     fun observeChanges(): Flow<Long>
@@ -556,12 +424,11 @@ interface SyncDao {
     @Insert suspend fun insert(row: Lobe): Long
     @Insert suspend fun insert(row: Branch): Long
     @Insert suspend fun insert(row: Idea): Long
-    @Insert suspend fun insert(row: Plan): Long
     @Insert suspend fun insert(row: Goal): Long
-    @Insert suspend fun insert(row: Step): Long
     @Insert suspend fun insert(row: BibleCard): Long
     @Insert suspend fun insert(row: BibleLink): Long
     @Insert suspend fun insert(row: DailyLog): Long
+    @Insert suspend fun insert(row: GoalLog): Long
     @Insert suspend fun insert(rows: List<SyncTombstone>)
 
     @Update suspend fun update(row: Note)
@@ -569,24 +436,22 @@ interface SyncDao {
     @Update suspend fun update(row: Lobe)
     @Update suspend fun update(row: Branch)
     @Update suspend fun update(row: Idea)
-    @Update suspend fun update(row: Plan)
     @Update suspend fun update(row: Goal)
-    @Update suspend fun update(row: Step)
     @Update suspend fun update(row: BibleCard)
     @Update suspend fun update(row: BibleLink)
     @Update suspend fun update(row: DailyLog)
+    @Update suspend fun update(row: GoalLog)
 
     @Query("DELETE FROM notes WHERE uid = :uid") suspend fun deleteNote(uid: String)
     @Query("DELETE FROM tasks WHERE uid = :uid") suspend fun deleteTask(uid: String)
     @Query("DELETE FROM lobes WHERE uid = :uid") suspend fun deleteLobe(uid: String)
     @Query("DELETE FROM branches WHERE uid = :uid") suspend fun deleteBranch(uid: String)
     @Query("DELETE FROM ideas WHERE uid = :uid") suspend fun deleteIdea(uid: String)
-    @Query("DELETE FROM plans WHERE uid = :uid") suspend fun deletePlan(uid: String)
     @Query("DELETE FROM goals WHERE uid = :uid") suspend fun deleteGoal(uid: String)
-    @Query("DELETE FROM steps WHERE uid = :uid") suspend fun deleteStep(uid: String)
     @Query("DELETE FROM bible_cards WHERE uid = :uid") suspend fun deleteBibleCard(uid: String)
     @Query("DELETE FROM bible_links WHERE uid = :uid") suspend fun deleteBibleLink(uid: String)
     @Query("DELETE FROM daily_log WHERE uid = :uid") suspend fun deleteDailyLog(uid: String)
+    @Query("DELETE FROM goal_log WHERE uid = :uid") suspend fun deleteGoalLog(uid: String)
     @Query("DELETE FROM sync_tombstones") suspend fun clearTombstones()
 }
 
@@ -597,8 +462,8 @@ data class SyncTombstone(val tbl: String, val uid: String, val deletedAt: Long)
 @OptIn(kotlin.uuid.ExperimentalUuidApi::class)
 fun newUid(): String = kotlin.uuid.Uuid.random().toHexString()
 
-/** The tables that carry uid + syncAt. day_focus, posts and alarms are not synced. */
-val SYNCED_TABLES = listOf("notes", "tasks", "lobes", "branches", "ideas", "plans", "goals", "steps", "bible_cards", "bible_links", "daily_log")
+/** The tables that carry uid + syncAt. alarms are not synced. */
+val SYNCED_TABLES = listOf("notes", "tasks", "lobes", "branches", "ideas", "goals", "bible_cards", "bible_links", "daily_log", "goal_log")
 
 internal const val NOW_MS = "CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)"
 
@@ -620,7 +485,7 @@ fun syncTriggerSql(t: String) = listOf(
 )
 
 /** Bump together with a new MIGRATION_x_y added to [ALL_MIGRATIONS]; MigrationTest fails if either is forgotten. */
-const val DB_VERSION = 15
+const val DB_VERSION = 18
 
 /**
  * v9 -> v10, as plain SQL so Android and desktop run the very same statements. Groups come in with ALTER, not a table
@@ -678,6 +543,27 @@ val MIGRATE_14_15_SQL = listOf(
     "ALTER TABLE `bible_cards` ADD COLUMN `momentsKa` TEXT NOT NULL DEFAULT ''",
 )
 
+/** v15 -> v16: the Grimoire is gone, so its table goes with it. */
+val MIGRATE_15_16_SQL = listOf("DROP TABLE IF EXISTS `posts`")
+
+/** v16 -> v17: the learn tracker's log (synced). One new table only: no existing row is touched. */
+val MIGRATE_16_17_SQL = listOf(
+    "CREATE TABLE IF NOT EXISTS `goal_log` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `goalUid` TEXT NOT NULL, `date` TEXT NOT NULL, `done` INTEGER NOT NULL, `uid` TEXT NOT NULL DEFAULT '', `syncAt` INTEGER NOT NULL DEFAULT 0)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS `index_goal_log_uid` ON `goal_log` (`uid`)",
+    "CREATE INDEX IF NOT EXISTS `index_goal_log_date` ON `goal_log` (`date`)",
+) + syncTriggerSql("goal_log")
+
+/**
+ * v17 -> v18: plans, day focus and goal steps had no screen left, so their tables go. Triggers first (DROP TABLE takes them too, this
+ * just says so), and the tombstones of plans and steps, which no build after 3.7 reads.
+ */
+val MIGRATE_17_18_SQL = listOf("plans", "steps").flatMap { t -> listOf("insert", "update", "delete").map { "DROP TRIGGER IF EXISTS `sync_${t}_$it`" } } + listOf(
+    "DROP TABLE IF EXISTS `day_focus`",
+    "DROP TABLE IF EXISTS `plans`",
+    "DROP TABLE IF EXISTS `steps`",
+    "DELETE FROM `sync_tombstones` WHERE `tbl` IN ('plans', 'steps')",
+)
+
 /** The desktop's first release was v9, so this is its whole list. Its driver has no SupportSQLiteDatabase, hence the connection. */
 val DESKTOP_MIGRATIONS = arrayOf<Migration>(
     object : Migration(9, 10) {
@@ -698,16 +584,22 @@ val DESKTOP_MIGRATIONS = arrayOf<Migration>(
     object : Migration(14, 15) {
         override fun migrate(connection: SQLiteConnection) = MIGRATE_14_15_SQL.forEach { connection.execSQL(it) }
     },
+    object : Migration(15, 16) {
+        override fun migrate(connection: SQLiteConnection) = MIGRATE_15_16_SQL.forEach { connection.execSQL(it) }
+    },
+    object : Migration(16, 17) {
+        override fun migrate(connection: SQLiteConnection) = MIGRATE_16_17_SQL.forEach { connection.execSQL(it) }
+    },
+    object : Migration(17, 18) {
+        override fun migrate(connection: SQLiteConnection) = MIGRATE_17_18_SQL.forEach { connection.execSQL(it) }
+    },
 )
 
-@Database(entities = [Note::class, Task::class, Lobe::class, Branch::class, Idea::class, Post::class, Plan::class, DayFocus::class, SyncTombstone::class, Goal::class, Step::class, Alarm::class, BibleCard::class, BibleLink::class, DailyLog::class], version = DB_VERSION, exportSchema = true)
+@Database(entities = [Note::class, Task::class, Lobe::class, Branch::class, Idea::class, SyncTombstone::class, Goal::class, Alarm::class, BibleCard::class, BibleLink::class, DailyLog::class, GoalLog::class], version = DB_VERSION, exportSchema = true)
 @ConstructedBy(AppDatabaseConstructor::class)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun noteDao(): NoteDao
-    abstract fun taskDao(): TaskDao
     abstract fun brainDao(): BrainDao
-    abstract fun postDao(): PostDao
-    abstract fun moonsDao(): MoonsDao
     abstract fun syncDao(): SyncDao
     abstract fun learnDao(): LearnDao
     abstract fun alarmDao(): AlarmDao

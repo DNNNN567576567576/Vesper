@@ -9,10 +9,6 @@ import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
-import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.layout.Layout
@@ -22,9 +18,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -60,11 +54,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
@@ -89,21 +83,17 @@ import org.jetbrains.compose.resources.imageResource
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import kotlinx.coroutines.CoroutineScope
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.animation.core.LinearEasing
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -132,9 +122,6 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.round
 import kotlin.math.sin
-import kotlin.math.sqrt
-import kotlin.math.pow
-import androidx.compose.animation.core.CubicBezierEasing
 
 // ---------------------------------------------------------------------------------------------
 // Palette + layout
@@ -482,7 +469,7 @@ internal class Layout(
 )
 
 /** The main map for [tasks]: open ones first, then done ones; each sits where its own seed puts it, so marking one done moves nothing. */
-internal fun buildLayout(tasks: List<Idea>, notes: List<Idea> = emptyList(), goals: List<Goal> = emptyList(), pinned: List<Idea> = emptyList(), daily: List<Idea> = emptyList(), bible: List<BibleCard> = emptyList()): Layout {
+internal fun buildLayout(tasks: List<Idea>, notes: List<Idea> = emptyList(), goals: List<Goal> = emptyList(), pinned: List<Idea> = emptyList(), daily: List<Idea> = emptyList(), bible: List<BibleCard> = emptyList(), learned: Map<String, java.time.LocalDate> = emptyMap()): Layout {
     val shown = notes.take(NOTE_CAP)
     val noteAt = noteSpots(shown.map { it.uid })
     val order = tasks.sortedWith(compareBy({ it.done }, { it.id }))
@@ -570,7 +557,7 @@ internal fun buildLayout(tasks: List<Idea>, notes: List<Idea> = emptyList(), goa
     // drips from the core
     val drips = floatArrayOf(0f, 18f, 14f, 55f, -1f)
 
-    return Layout(order, tx, ty, tbend, dust, stains, cracks, specks, spores, drips, shown, noteAt, gs, goalAt, FloatArray(gs.size) { goalBrightness(gs[it].updatedAt, now) }, pinned.take(BOARD_MAX), pinned.size, board, daily = dl, dailyAt = dailyAt, bibleCards = bl, bibleAt = bibleAt)
+    return Layout(order, tx, ty, tbend, dust, stains, cracks, specks, spores, drips, shown, noteAt, gs, goalAt, FloatArray(gs.size) { goalBrightness(goalTouchedAt(gs[it], learned[gs[it].uid]), now) }, pinned.take(BOARD_MAX), pinned.size, board, daily = dl, dailyAt = dailyAt, bibleCards = bl, bibleAt = bibleAt)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1121,7 +1108,8 @@ fun BrainScreen(
     onOpenDailyHandled: () -> Unit = {},
 ) {
     val lobeList = lobes.orEmpty()
-    val ideaList = ideas.orEmpty()
+    // a note, task or daily burned but not yet deleted (the ember bar's 5 s) is hidden everywhere
+    val ideaList = ideas.orEmpty().unburned { "idea:" + it.uid }
     val mainNotes = remember(lobeList, ideaList) { mainBrainNotes(lobeList, ideaList) }
     val pinned = remember(lobeList, ideaList) { pinnedNotes(lobeList, ideaList) }
     val tasks = remember(lobeList, ideaList) {
@@ -1131,15 +1119,16 @@ fun BrainScreen(
     var homeTick by remember { mutableStateOf(0) }
     var viewSize by remember { mutableStateOf(IntSize.Zero) }
     var rootOff by remember { mutableStateOf(Offset.Zero) } // where this view sits in the root, for the cards' start
-    val goalList = goals.orEmpty()
+    val goalList = goals.orEmpty().unburned { "goal:" + it.uid }
     // only pinned papers keep a dragged place: a burned or unpinned one forgets it, and so do the old task and goal places (2.7.6);
     // only once the notes have loaded, so a cold start forgets nothing
-    LaunchedEffect(pinned, ideas) {
-        if (ideas != null && lobes != null && NoteMoves.keepOnly(pinned.mapTo(HashSet()) { it.uid })) onSaveLayout()
+    LaunchedEffect(lobes, ideas) { // from all the notes, not only the shown ones: a burn undone keeps its paper's place
+        if (ideas != null && lobes != null && NoteMoves.keepOnly(pinnedNotes(lobes, ideas).mapTo(HashSet()) { it.uid })) onSaveLayout()
     }
     // The main brain's card: open while set, grown from there (root px; unspecified = the middle).
     var cardFrom by remember { mutableStateOf<Offset?>(null) }
     var cardPinned by remember { mutableStateOf(false) } // the card lists the pinned notes, not the main brain's
+    var cardTasks by remember { mutableStateOf(false) } // the card lists the tasks, as lanterns
     var cardClose by remember { mutableStateOf(0) }
     var seenHome by remember { mutableStateOf(homeSignal) }
     var addingGoal by remember { mutableStateOf(false) }
@@ -1150,14 +1139,23 @@ fun BrainScreen(
     var addingDaily by remember { mutableStateOf(false) }
     var itemMenu by remember { mutableStateOf<Pair<Idea, Offset>?>(null) } // a daily item long-pressed, where (px in this view)
     var renamingItem by remember { mutableStateOf<Idea?>(null) }
-    var burningItem by remember { mutableStateOf<Idea?>(null) }
-    var goalMenu by remember { mutableStateOf<Pair<Goal, Offset>?>(null) } // a goal moon tapped in the learn world, where (px in this view)
+    var renamingNote by remember { mutableStateOf<Idea?>(null) } // a note's pen in the main brain, pinned or tasks
+    var learnFrom by remember { mutableStateOf<Offset?>(null) } // the learn tracker card: open while set, grown from there (root px)
+    var learnClose by remember { mutableStateOf(0) }
+    val learnLog = learn?.learned?.collectAsState()?.value.orEmpty()
+    val lastLearned = remember(learnLog) { app.vesper.lastLearned(learnLog) }
+    var goalMenu by remember { mutableStateOf<Pair<Goal, Offset>?>(null) } // a goal long-pressed in the learn card, where (px in this view)
     var renamingGoal by remember { mutableStateOf<Goal?>(null) }
-    var burningGoal by remember { mutableStateOf<Goal?>(null) }
+    fun burnIdea(i: Idea, at: Rect) = Burns.burn(Burn("idea:" + i.uid, ideaLabel(i).ifBlank { "note" }, at) { onDeleteIdea(i) })
+    fun burnGoal(g: Goal, at: Rect) = Burns.burn(Burn("goal:" + g.uid, g.name, at) { learn?.deleteGoal(g.id) })
+    /** A 60 dp box round [at] (px in this view), in the root: where a thing burned from a long-press menu crumbles. */
+    fun ashAt(at: Offset) = (at + rootOff).let { Rect(it.x - 90f, it.y - 90f, it.x + 90f, it.y + 90f) }
 
-    val bibleCards = bible?.cards?.collectAsState()?.value.orEmpty()
-    val bibleLinks = bible?.links?.collectAsState()?.value.orEmpty()
-    // The worlds: 1 the learn brain's, 2 the tasks brain's lantern sky, 3 the bible canvas. [world] is where we are going, [shown] the one composed (it
+    val bibleAll = bible?.cards?.collectAsState()?.value.orEmpty()
+    val burnedCard = Burns.pending?.key?.takeIf { it.startsWith("card:") }?.removePrefix("card:") // its links wait with it
+    val bibleCards = bibleAll.unburned { "card:" + it.uid }
+    val bibleLinks = bible?.links?.collectAsState()?.value.orEmpty().unburned { "link:" + it.uid }.filter { it.fromUid != burnedCard && it.toUid != burnedCard }
+    // The world: 3 the bible canvas. [world] is where we are going, [shown] the one composed (it
     // stays through the fly-out); [fly] 0 the map, 1 inside, zooming from [flyAt] (px in this view, the tapped brain).
     var world by remember { mutableStateOf(0) }
     var shown by remember { mutableStateOf(0) }
@@ -1178,12 +1176,12 @@ fun BrainScreen(
     LaunchedEffect(homeSignal) {
         if (homeSignal == seenHome) return@LaunchedEffect
         seenHome = homeSignal
-        if (cardFrom != null) cardClose++ else if (dailyFrom != null) dailyClose++ else if (world != 0) leave() else homeTick++
+        if (cardFrom != null) cardClose++ else if (dailyFrom != null) dailyClose++ else if (learnFrom != null) learnClose++ else if (world != 0) leave() else homeTick++
     }
 
     LaunchedEffect(openDaily) {
         if (!openDaily) return@LaunchedEffect
-        cardFrom = null; leave()
+        cardFrom = null; learnFrom = null; leave()
         dailyFrom = Offset(viewSize.width / 2f, viewSize.height / 2f) + rootOff
         onOpenDailyHandled()
     }
@@ -1238,16 +1236,16 @@ fun BrainScreen(
                     tasks, camera, homeTick, sv, sunSel,
                     topInset = TITLE_H,
                     locked = world != 0,
-                    learnMoons = goalList.size, hint = mainNotes.isEmpty(), mainNotes = mainNotes, goals = goalList,
+                    learnMoons = goalList.size, hint = mainNotes.isEmpty(), mainNotes = mainNotes, goals = goalList, learned = lastLearned,
                     onTapSun = { sunSel = true },
-                    onTapBrain = { at -> sunSel = false; cardPinned = false; cardFrom = at + rootOff },
-                    onTapBoard = { at -> sunSel = false; cardPinned = true; cardFrom = at + rootOff },
+                    onTapBrain = { at -> sunSel = false; cardPinned = false; cardTasks = false; cardFrom = at + rootOff },
+                    onTapBoard = { at -> sunSel = false; cardPinned = true; cardTasks = false; cardFrom = at + rootOff },
                     pinned = pinned,
                     onOpenTask = { t, at -> onOpenIdea(t.id, t.lobeId, t.branchId, at + rootOff) },
                     onTapEmpty = { sunSel = false; homeTick++ },
                     onMoved = onSaveLayout,
-                    onTapLearn = { at -> sunSel = false; enter(1, at) },
-                    onTapTasks = { at -> sunSel = false; enter(2, at) },
+                    onTapLearn = { at -> sunSel = false; learnFrom = at + rootOff },
+                    onTapTasks = { at -> sunSel = false; cardPinned = false; cardTasks = true; cardFrom = at + rootOff },
                     onTapDaily = { at -> sunSel = false; dailyFrom = at + rootOff },
                     daily = dailyBrightness(daily),
                     onTapBible = if (bible != null) ({ at -> sunSel = false; enter(3, at) }) else null,
@@ -1260,10 +1258,7 @@ fun BrainScreen(
                 val e = fly.value; val k = 0.55f + 0.45f * e
                 scaleX = k; scaleY = k; alpha = e; transformOrigin = origin
             }) {
-                if (shown == 1) LearnWorld(
-                    goalList, onBack = ::leave, onAdd = { addingGoal = true },
-                    onGoal = { g, at -> goalMenu = g to at - rootOff },
-                ) else if (shown == 3 && bible != null) BibleWorld(
+                if (shown == 3 && bible != null) BibleWorld(
                     bibleCards, bibleLinks, onBack = ::leave,
                     onAdd = bible::addCard,
                     onMove = { c, x, y -> bible.moveCard(c.id, x, y) },
@@ -1283,20 +1278,17 @@ fun BrainScreen(
                     onLinks = { l -> l.forEach { (a, b, label) -> bible.addLink(a, b, label) } },
                     onRenameLink = { l, n -> bible.renameLink(l.id, n) },
                     onDeleteLink = { bible.deleteLink(it.id) },
-                ) else LanternWorld(
-                    tasks, onBack = ::leave,
-                    onAdd = { at -> onNewIn("Tasks", at) },
-                    onOpen = { t, at -> onOpenIdea(t.id, t.lobeId, t.branchId, at) },
                 )
             }
             cardFrom?.let { from ->
                 BrainCard(
-                    if (cardPinned) pinned else mainNotes, from, cardClose,
-                    onTitle = { at -> menu = MenuAt(at - rootOff, pinned = cardPinned) },
+                    if (cardTasks) tasks.sortedByDescending { it.id } else if (cardPinned) pinned else mainNotes, from, cardClose,
+                    onTitle = { at -> if (!cardTasks) menu = MenuAt(at - rootOff, pinned = cardPinned) },
                     onOpenIdea = { i, at -> onOpenIdea(i.id, i.lobeId, i.branchId, at) },
                     onClosed = { cardFrom = null },
-                    title = if (cardPinned) "pinned" else "main brain",
-                    onAdd = { at -> onNewIn(if (cardPinned) "Pinned" else "", at) },
+                    title = if (cardTasks) "tasks" else if (cardPinned) "pinned" else "main brain", lanterns = cardTasks,
+                    onAdd = { at -> onNewIn(if (cardTasks) "Tasks" else if (cardPinned) "Pinned" else "", at) },
+                    onRename = { renamingNote = it }, onBurn = ::burnIdea,
                 )
             }
             dailyFrom?.let { from ->
@@ -1307,10 +1299,21 @@ fun BrainScreen(
                     onReorder = onDailyOrder,
                     onAdd = { addingDaily = true },
                     onClosed = { dailyFrom = null },
+                    onRename = { renamingItem = it }, onBurn = ::burnIdea,
                 )
             }
-            itemMenu?.let { (i, at) -> BrainMenu(at, listOf("Rename" to { renamingItem = i }, "Delete" to { burningItem = i }), { itemMenu = null }) }
-            goalMenu?.let { (g, at) -> BrainMenu(at, listOf("Rename" to { renamingGoal = g }, "Delete" to { burningGoal = g }), { goalMenu = null }) }
+            learnFrom?.let { from ->
+                LearnCard(
+                    goalList, learnLog, from, learnClose,
+                    onToggle = { g, done, day -> learn?.setLearned(g, done, day) },
+                    onGoalMenu = { g, at -> goalMenu = g to at - rootOff },
+                    onAdd = { addingGoal = true },
+                    onClosed = { learnFrom = null },
+                    onRename = { renamingGoal = it }, onBurn = ::burnGoal,
+                )
+            }
+            itemMenu?.let { (i, at) -> BrainMenu(at, listOf("Rename" to { renamingItem = i }, "Delete" to { burnIdea(i, ashAt(at)) }), { itemMenu = null }) }
+            goalMenu?.let { (g, at) -> BrainMenu(at, listOf("Rename" to { renamingGoal = g }, "Delete" to { burnGoal(g, ashAt(at)) }), { goalMenu = null }) }
             menu?.let { m ->
                 val chips: List<Pair<String, () -> Unit>> = if (m.pinned) listOf("+ note" to { onNewIn("Pinned", m.at + rootOff) }) else listOf(
                     "+ note" to { onNewIn("", m.at + rootOff) },
@@ -1377,27 +1380,14 @@ fun BrainScreen(
     renamingGoal?.let { g ->
         NameDialog("RENAME GOAL", "Name it", initial = g.name, submit = "RENAME", maxLen = GOAL_NAME_MAX, onDismiss = { renamingGoal = null }, onSubmit = { learn?.renameGoal(g.id, it) })
     }
-    burningGoal?.let { g ->
-        TornNoteDialog(
-            title = "Delete this goal?",
-            body = "\"${g.name}\" goes for good, on every device.",
-            onKeep = { burningGoal = null },
-            onBurn = { burningGoal = null; learn?.deleteGoal(g.id) },
-        )
-    }
     if (addingDaily) {
         NameDialog("NEW DAILY", "Name it: pills, workout...", submit = "ADD", maxLen = DAILY_NAME_MAX, onDismiss = { addingDaily = false }, onSubmit = onDailyAdd)
     }
     renamingItem?.let { i ->
         NameDialog("RENAME", "Name it", initial = ideaLabel(i), submit = "RENAME", maxLen = DAILY_NAME_MAX, onDismiss = { renamingItem = null }, onSubmit = { onRenameIdea(i, it) })
     }
-    burningItem?.let { i ->
-        TornNoteDialog(
-            title = "Delete this daily?",
-            body = "\"${ideaLabel(i)}\" goes for good, on every device.",
-            onKeep = { burningItem = null },
-            onBurn = { burningItem = null; onDeleteIdea(i) },
-        )
+    renamingNote?.let { i ->
+        NameDialog("RENAME", "Name it", initial = ideaLabel(i), submit = "RENAME", maxLen = NOTE_NAME_MAX, onDismiss = { renamingNote = null }, onSubmit = { onRenameIdea(i, it) })
     }
     restoreUri?.let { uri ->
         PixelDialog({ restoreUri = null }) {
@@ -1426,6 +1416,8 @@ fun BrainScreen(
 
 /** A daily item's name may be this long. */
 internal const val DAILY_NAME_MAX = 40
+/** A note's title renamed with its pen (quill mode) may be this long. */
+internal const val NOTE_NAME_MAX = 80
 
 /** A menu opened by a tap at [at] (px in the Brain view): the tasks brain's ([tasks]), else the main brain's own. */
 private class MenuAt(val at: Offset, val pinned: Boolean = false)
@@ -1520,6 +1512,8 @@ internal fun BrainCanvas(
     mainNotes: List<Idea>,
     /** The learn brain's goals: small moons round it. */
     goals: List<Goal> = emptyList(),
+    /** The last day each goal (by uid) was learned: a goal learned lately stays bright. */
+    learned: Map<String, java.time.LocalDate> = emptyMap(),
     /** The pinned notes, newest first: a paper on the corkboard each; a tap on a paper opens it ([onOpenTask]). */
     pinned: List<Idea> = emptyList(),
     onTapSun: () -> Unit,
@@ -1557,7 +1551,7 @@ internal fun BrainCanvas(
     LaunchedEffect(Unit) { while (true) { kotlinx.coroutines.delay(60_000); skyNow = skyRgb(java.time.LocalTime.now().let { it.hour * 60 + it.minute }) } }
     val shownDaily = if (daily >= 0f) dailyItems else emptyList()
     val shownBible = if (onTapBible != null) bibleCards else emptyList()
-    val layout = remember(tasks, mainNotes, goals, pinned, shownDaily, shownBible) { buildLayout(tasks, mainNotes, goals, pinned, shownDaily, shownBible) }
+    val layout = remember(tasks, mainNotes, goals, pinned, shownDaily, shownBible, learned) { buildLayout(tasks, mainNotes, goals, pinned, shownDaily, shownBible, learned) }
     val labels = remember(layout, density, pxSize, hint) { BrainLabels(measurer, density, pxSize, pageFont, pixelFont, layout, hint) }
     var aim by remember { mutableStateOf<FloatArray?>(null) } // x, y, zoom; a new array glides there
     fun overviewAim() = fitOverview(labels::overviewBoxes, view.width / density, view.height / density, topInset.value, pxSize / density, NODE_ZOOM, MIN_ZOOM)

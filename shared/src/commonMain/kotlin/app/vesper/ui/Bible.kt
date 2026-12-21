@@ -26,6 +26,9 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -84,7 +87,6 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import app.vesper.data.BIBLE_PERSON
 import app.vesper.data.BIBLE_THING
 import app.vesper.data.BibleCard
 import app.vesper.data.BibleLink
@@ -490,6 +492,8 @@ private val LineInk = Color(0xFF8F7BE0)
 private val VeinInk = Color(0xFF6E5BC4)
 private val Ink = Color(0xFFE6DCFF)
 private val Night = Color(0xFF07030B)
+/** Below this zoom the cards are too small for their pens and flames: quill mode asks to zoom in. */
+internal const val QUILL_MIN_ZOOM = 0.5f
 private const val CARD_PAD_X = 10f // dp
 private const val CARD_PAD_Y = 8f
 private const val CARD_MIN_W = 56f
@@ -539,7 +543,8 @@ internal fun BibleWorld(
     var reader by remember { mutableStateOf<Pair<Int, Int>?>(null) } // the reader open at (chapter, verse); verse 0 = no highlight
     var stripH by remember { mutableStateOf(0) }
     var paging by remember { mutableStateOf<String?>(null) } // the uid of the card whose character page is open
-    var burning by remember { mutableStateOf<BibleCard?>(null) }
+    var quill by remember { mutableStateOf(false) } // 3.7.0: pens and flames on the cards
+    var canvasAt by remember { mutableStateOf(Offset.Zero) } // the canvas's top-left in the root, for the ash
     var relabeling by remember { mutableStateOf<BibleLink?>(null) }
     var menuClear by remember { mutableStateOf(Size.Zero) } // half the long-pressed card in dp: the chip ring stays outside it
     var dragging by remember { mutableStateOf<Pair<String, Offset>?>(null) } // a card following a finger, where it is now
@@ -623,6 +628,9 @@ internal fun BibleWorld(
         clock = fx.now(); fx.prune(clock)
     }
 
+    var quillClock by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(quill) { while (quill) withFrameNanos { quillClock = it / 1_000_000_000f } } // the cards only tremble (and redraw) in quill mode
+
     var sparkClock by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(selected != null) { // sparks only run while a card is selected
         while (selected != null) withFrameNanos { sparkClock = it / 1_000_000_000f }
@@ -638,7 +646,21 @@ internal fun BibleWorld(
         camX = c.x; camY = c.y
     }
 
+    // a card or link burned waits under the ember bar (it is hidden meanwhile); nothing is deleted before the bar commits it
+    fun burnCard(c: BibleCard, at: Offset) {
+        if (selected == c.uid) selected = null
+        val r = 40f * density
+        Burns.burn(Burn("card:" + c.uid, shownName(c, ka).first, Rect(at.x - r, at.y - r * 0.6f, at.x + r, at.y + r * 0.6f)) { onDelete(c) })
+    }
+    fun burnLink(l: BibleLink) = Burns.burn(Burn("link:" + l.uid, shownLabel(l, ka).first) { onDeleteLink(l) })
+    /** The pen ([flame] false) or flame of card [i] in view px: side by side just above the card. */
+    fun badgeAt(i: Int, flame: Boolean) = toView(Offset(at(i).x, boxes[i][1])) + Offset((if (flame) 15f else -15f) * density, -15f * density)
     fun tap(p: Offset) {
+        if (quill && zoom >= QUILL_MIN_ZOOM) { // a pen or a flame first: the nearest within reach
+            var bi = -1; var flame = false; var bd = BADGE_HIT * density
+            for (i in cards.indices) for (f in listOf(false, true)) { val d = (badgeAt(i, f) - p).getDistance(); if (d < bd) { bd = d; bi = i; flame = f } }
+            if (bi >= 0) { if (flame) burnCard(cards[bi], canvasAt + toView(at(bi))) else renaming = cards[bi]; return }
+        }
         val w = toCanvas(p)
         val ci = topBoxAt(boxes, w)
         val li = if (ci >= 0) -1 else topBoxAt(pills, w, 2f)
@@ -670,19 +692,23 @@ internal fun BibleWorld(
 
     Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize().background(Night)) {
-        WorldHeader("bible", "", onBack) {
-            Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End)) {
-                FindChip(searching) { searching = !searching; query = "" }
-                ModeChip(if (ka) "ქა" else "EN", false, onLang)
-                for (m in BibleMode.entries) ModeChip(m.name, m == mode) { mode = m; linkFrom = null; ringFrom = null; if (m != BibleMode.Move) selected = null }
-                ModeChip("Tidy", false) {
-                    for ((u, p) in bibleTidy(cards, links, sizes)) cards.firstOrNull { it.uid == u }?.takeIf { !it.locked && (it.x != p.x || it.y != p.y) }?.let { onMove(it, p.x, p.y) }
+        WorldHeader("bible", "", onBack, below = {
+            // the chips get their own row so all of them show at 390 dp; they scroll sideways only on anything narrower
+            Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 6.dp), horizontalArrangement = Arrangement.End) {
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
+                    FindChip(searching) { searching = !searching; query = "" }
+                    ModeChip(if (ka) "ქა" else "EN", false, onLang)
+                    for (m in BibleMode.entries) ModeChip(m.name, m == mode && !quill) { mode = m; quill = false; linkFrom = null; ringFrom = null; if (m != BibleMode.Move) selected = null }
                 }
             }
+        }) {
+            // + then the quill, right after the name, never in a scrolling area; + names a new card in the middle of the view (a tap on empty space still does too)
+            AddButton { pending = onCanvas(toCanvas(Offset(view.width / 2f, view.height / 2f))) }
+            QuillButton(quill) { quill = !quill; mode = BibleMode.Move; linkFrom = null; ringFrom = null }
         }
         Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
             Canvas(
-                Modifier.fillMaxSize().onSizeChanged { view = it }
+                Modifier.fillMaxSize().onSizeChanged { view = it }.onGloballyPositioned { canvasAt = it.positionInRoot() }
                     .semantics { contentDescription = "Bible canvas, $count" }
                     .pointerInput(Unit) {
                         // Mouse wheel zoom (desktop); touch screens never send this.
@@ -752,10 +778,12 @@ internal fun BibleWorld(
                 // text is laid out in px: drawn in view px, scaled only by the zoom round its middle
                 val now = clock
                 val sc = if (selected != null) sparkClock else 0f
-                fun text(tl: TextLayoutResult, c: Offset, alpha: Float = 1f, grow: Float = 1f) {
+                val qc = if (quill) quillClock else 0f
+                fun wob(i: Int) = if (quill) quillWobble(qc, cards[i].uid.hashCode()) else 0f
+                fun text(tl: TextLayoutResult, c: Offset, alpha: Float = 1f, grow: Float = 1f, rot: Float = 0f) {
                     val v = toView(c)
                     val zk = zoom * grow
-                    withTransform({ scale(zk, zk, v) }) { drawText(tl, topLeft = Offset(v.x - tl.size.width / 2f, v.y - tl.size.height / 2f), alpha = alpha) }
+                    withTransform({ rotate(rot, v); scale(zk, zk, v) }) { drawText(tl, topLeft = Offset(v.x - tl.size.width / 2f, v.y - tl.size.height / 2f), alpha = alpha) }
                 }
                 withTransform({ translate(size.width / 2f - camX * k, size.height / 2f - camY * k); scale(k, k, Offset.Zero) }) {
                     grid(camX, camY, size.width / k, size.height / k)
@@ -801,8 +829,8 @@ internal fun BibleWorld(
                         val hot = c.uid == selected || c.uid == linkFrom || c.uid in ringCards
                         val picked = c.uid == linkFrom || c.uid in ringCards
                         val kin = !hot && c.uid in line
-                        if (pk >= 1f) drawCard(boxes[i], c.kind == BIBLE_THING, c.locked, hot, picked, kin)
-                        else withTransform({ scale(pk, pk, at(i)) }) { drawCard(boxes[i], c.kind == BIBLE_THING, c.locked, hot, picked, kin) }
+                        if (pk >= 1f && !quill) drawCard(boxes[i], c.kind == BIBLE_THING, c.locked, hot, picked, kin)
+                        else withTransform({ rotate(wob(i), at(i)); scale(pk, pk, at(i)) }) { drawCard(boxes[i], c.kind == BIBLE_THING, c.locked, hot, picked, kin) }
                         if (pk >= 1f && hasMoments(c, ka)) drawStar(Offset(boxes[i][2] - if (c.locked) 21f else 1f, boxes[i][1] - 1f), 1.8f, Color(0xFFE6DCFF), true) // beside the lock when locked
                     }
                     for (g in fx.ghosts) { // a deleted card fades out where it was
@@ -818,7 +846,7 @@ internal fun BibleWorld(
                     }
                     pending?.let { p -> drawCard(boxAround(p, Size(CARD_MIN_W, 28f)), false, false, true, true) }
                 }
-                cards.indices.forEach { i -> fx.pop(cards[i].uid, now).let { pk -> text(names[i], at(i), appearAlpha(pk) * nameDim[i], pk) } }
+                cards.indices.forEach { i -> fx.pop(cards[i].uid, now).let { pk -> text(names[i], at(i), appearAlpha(pk) * nameDim[i], pk, wob(i)) } }
                 for (g in fx.ghosts) text(g.name, g.at, (1f - (now - g.t0) / BibleFx.GHOST_S).coerceIn(0f, 1f))
                 // the labels over every line and card edge, in a small dark pill
                 withTransform({ translate(size.width / 2f - camX * k, size.height / 2f - camY * k); scale(k, k, Offset.Zero) }) {
@@ -837,6 +865,10 @@ internal fun BibleWorld(
                     }
                 }
                 links.forEachIndexed { i, l -> mids[i]?.takeIf { fx.line(l.uid, now) >= 1f && !hung(l) }?.let { text(labels[i], if (isMarriage(l.label)) it + Offset(0f, 9f + labels[i].size.height / density / 2f) else it,(if (lit == null || touches(l, lit)) 1f else 0.6f) * labelDim[i]) } }
+                if (quill && zoom >= QUILL_MIN_ZOOM) for (i in cards.indices) {
+                    quillBadge(badgeAt(i, false), BADGE_R * density, false)
+                    quillBadge(badgeAt(i, true), BADGE_R * density, true)
+                }
                 if (cards.isEmpty() && pending == null) {
                     val tl: TextLayoutResult = measurer.measure("TAP EMPTY SPACE TO ADD A CARD", TextStyle(fontFamily = pixelFont, fontSize = 8.sp, color = Px.TextDim, textAlign = TextAlign.Center),
                         constraints = Constraints(maxWidth = (size.width - 32f * density).toInt().coerceAtLeast(1)))
@@ -850,6 +882,7 @@ internal fun BibleWorld(
                 selectedCard != null -> bibleWords(selectedCard, cards, links) to selectedCard.note
                 mode == BibleMode.Link -> (if (ringFrom != null) "now tap their child" else if (linkFrom == null) "tap a card, then the card it links to, or a ring, then their child" else "now tap the card it links to") to ""
                 mode == BibleMode.Lock -> "tap a card to lock or unlock it" to ""
+                quill -> (if (zoom < QUILL_MIN_ZOOM) "zoom in to see the pens and flames" else "the pen renames a card, the flame burns it. tap a link's word to rename or burn it") to ""
                 else -> null
             }
             strip?.let { (words, note) ->
@@ -868,16 +901,22 @@ internal fun BibleWorld(
             }
 
             Box(Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 12.dp + (if (strip != null) (stripH / density + 20f).dp else 0.dp)).clip(RoundedCornerShape(50)).background(Night)) {
-                ModeChip("READ", false) { reader = 1 to 0 }
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    ModeChip("Tidy", false) {
+                        for ((u, p) in bibleTidy(cards, links, sizes)) cards.firstOrNull { it.uid == u }?.takeIf { !it.locked && (it.x != p.x || it.y != p.y) }?.let { onMove(it, p.x, p.y) }
+                    }
+                    ModeChip("READ", false) { reader = 1 to 0 }
+                }
             }
             cardMenu?.let { (c, p) ->
                 BrainMenu(p, listOf(
                     "Rename" to { renaming = c },
                     "Page" to { paging = c.uid },
-                    "Delete" to { burning = c },
+                    "Delete" to { burnCard(c, canvasAt + p) },
                 ), { cardMenu = null }, clearW = menuClear.width.dp, clearH = menuClear.height.dp)
             }
-            linkMenu?.let { (l, p) -> BrainMenu(p, listOf("Rename" to { relabeling = l }, "Delete" to { onDeleteLink(l) }), { linkMenu = null }) }
+            linkMenu?.let { (l, p) -> BrainMenu(p, listOf("Rename" to { relabeling = l }, "Delete" to { burnLink(l) }), { linkMenu = null }) }
+            BurnLayer(Modifier.matchParentSize())
             if (searching) {
                 val fm = LocalFocusManager.current
                 val focus = remember { FocusRequester() }
@@ -943,15 +982,6 @@ internal fun BibleWorld(
     relabeling?.let { l ->
         NameDialog("RENAME LINK", "How are they related?", initial = if (ka) kaLabel(l) else l.label, submit = "RENAME", maxLen = BIBLE_LABEL_MAX, onDismiss = { relabeling = null }, onSubmit = { if (ka) onLabelKa(l, it) else onRenameLink(l, it) })
     }
-    burning?.let { c ->
-        val n = links.count { it.fromUid == c.uid || it.toUid == c.uid }
-        TornNoteDialog(
-            title = "Delete this card?",
-            body = "\"${c.name}\"" + (if (n == 0) "" else if (n == 1) " and its link" else " and its $n links") + " go for good, on every device.",
-            onKeep = { burning = null },
-            onBurn = { burning = null; if (selected == c.uid) selected = null; onDelete(c) },
-        )
-    }
 }
 
 /** The search chip: a 7x7 pixel magnifier drawn in code, lit when on. */
@@ -962,7 +992,7 @@ private fun FindChip(on: Boolean, onClick: () -> Unit) {
     Box(
         Modifier.clip(pill).background(if (on) Color(0xFF1A1030) else Color.Transparent).border(1.dp, if (on) Px.Lavender else Px.Border, pill)
             .semantics { contentDescription = "Find a name" + if (on) ", on" else "" }
-            .clickable(role = Role.Button, onClick = onClick).padding(horizontal = 6.dp, vertical = 8.dp),
+            .clickable(role = Role.Button, onClick = onClick).padding(horizontal = 5.dp, vertical = 8.dp),
     ) {
         Canvas(Modifier.size(11.dp)) {
             val u = size.width / 7f
@@ -980,7 +1010,7 @@ private fun ModeChip(text: String, on: Boolean, onClick: () -> Unit) {
         text,
         Modifier.clip(pill).background(if (on) Color(0xFF1A1030) else Color.Transparent).border(1.dp, if (on) Px.Lavender else Px.Border, pill)
             .semantics { contentDescription = "$text mode" + if (on) ", on" else "" }
-            .clickable(role = Role.Button, onClick = onClick).padding(horizontal = 6.dp, vertical = 8.dp),
+            .clickable(role = Role.Button, onClick = onClick).padding(horizontal = 5.dp, vertical = 8.dp),
         maxLines = 1, softWrap = false,
         style = TextStyle(fontFamily = PixelFont, fontSize = 7.sp, color = if (on) Color.White else Px.TextDim),
     )

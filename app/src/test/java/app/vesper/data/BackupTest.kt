@@ -6,7 +6,6 @@ import androidx.test.core.app.ApplicationProvider
 import app.vesper.NotebookApp
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
-import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -29,35 +28,27 @@ import kotlin.random.Random
 class BackupTest {
     private val app = ApplicationProvider.getApplicationContext<NotebookApp>()
     private val shrine = File(app.filesDir, "shrine")
-    private val photo = Random(7).nextBytes(300_000)
-    private val video = Random(8).nextBytes(200_000)
+    private val photo = Random(7).nextBytes(3_000)
 
     @get:Rule
     val helper = migrationTestHelper()
 
     private data class Snapshot(
         val notes: List<Note>, val lit: List<Task>, val snuffed: List<Task>, val lobes: List<Lobe>,
-        val ideas: List<Idea>, val posts: List<Post>, val plans: List<Plan>, val focus: List<DayFocus>,
+        val ideas: List<Idea>,
     )
 
     private suspend fun AppDatabase.snapshot() = Snapshot(
-        noteDao().observeAll().first(), taskDao().observeLit().first(), taskDao().observeSnuffed().first(),
-        brainDao().observeLobes().first(), brainDao().observeIdeas().first(), postDao().observeAll().first(),
-        moonsDao().observeAllPlans().first(), moonsDao().observeFocus().first(),
+        syncDao().notes(), litTasks(), snuffedTasks(), brainDao().observeLobes().first(), brainDao().observeIdeas().first(),
     )
 
     private suspend fun seed() {
         val db = app.db
         db.noteDao().insert(Note(title = "Dream log", content = "flew over the sea", updatedAt = 1700000000000, position = 7))
-        db.taskDao().insert(Task(text = "buy candles"))
-        db.taskDao().snuff(db.taskDao().insert(Task(text = "light the lamp")), 1700000003000)
+        db.syncDao().insert(Task(text = "buy candles"))
+        db.snuffTask(db.syncDao().insert(Task(text = "light the lamp")), 1700000003000)
         val lobe = db.brainDao().insertLobe(Lobe(name = "Work", colorIndex = 2, slot = 0))
         db.brainDao().insertIdea(Idea(lobeId = lobe, title = "Idea", body = "body text", noteId = 1, updatedAt = 1700000001000))
-        db.postDao().insert(Post(text = "hello", imagePath = "p.jpg", createdAt = 1700000002000))
-        db.postDao().insert(Post(videoPath = "v.mp4", createdAt = 1700000002500))
-        db.moonsDao().insertPlan(Plan(day = 20000, text = "plan", createdAt = 1700000004000))
-        db.moonsDao().insertFocus(DayFocus(20000, lobe))
-        shrine.mkdirs(); File(shrine, "p.jpg").writeBytes(photo); File(shrine, "v.mp4").writeBytes(video)
     }
 
     private fun reopen() = Room.databaseBuilder(app, AppDatabase::class.java, NotebookApp.DB_NAME).addMigrations(*ALL_MIGRATIONS).build()
@@ -78,14 +69,13 @@ class BackupTest {
         val file = File(app.cacheDir, "vesper.zip")
         writeBackup(app, Uri.fromFile(file))
         assertNotNull(app.lastBackupAt.value)
-        assertEquals(setOf("manifest.json", "database.db", "shrine/p.jpg", "shrine/v.mp4"), ZipFile(file).use { z -> z.entries().toList().map { it.name }.toSet() })
+        assertEquals(setOf("manifest.json", "database.db"), ZipFile(file).use { z -> z.entries().toList().map { it.name }.toSet() })
 
         // change everything after the backup
-        app.db.noteDao().delete(1)
+        app.db.deleteNote(1)
         app.db.noteDao().insert(Note(title = "later", content = "x"))
-        app.db.taskDao().relight(2)
-        app.db.brainDao().deleteLobe(1)
-        File(shrine, "p.jpg").delete(); File(shrine, "x.jpg").writeBytes(byteArrayOf(1, 2, 3))
+        app.db.snuffTask(2, null)
+        app.db.deleteLobe(1)
 
         var swaps = 0
         restoreBackup(app, Uri.fromFile(file)) { swaps++; assertTrue(app.db.isOpen) }
@@ -93,14 +83,12 @@ class BackupTest {
 
         val db = reopen()
         try { assertEquals(before, db.snapshot()) } finally { db.close() }
-        assertEquals(listOf("p.jpg", "v.mp4"), shrine.list()!!.sorted())
-        assertArrayEquals(photo, File(shrine, "p.jpg").readBytes())
-        assertArrayEquals(video, File(shrine, "v.mp4").readBytes())
+        assertFalse(shrine.exists())
         assertFalse(File(app.noBackupFilesDir, "restore-staging").exists())
 
         // the safety copy holds the data as it was right before the restore
         val safety = File(app.noBackupFilesDir, "before-restore.zip")
-        assertTrue(ZipFile(safety).use { it.getEntry("shrine/x.jpg") != null && it.getEntry("database.db") != null })
+        assertTrue(ZipFile(safety).use { it.getEntry("database.db") != null })
     }
 
     /** The Bible canvas is in the database file, so a kept copy carries its cards and links and a restore brings them back. */
@@ -195,12 +183,11 @@ class BackupTest {
             assertEquals(listOf("notes-1"), s.notes.map { it.uid })
             assertEquals(listOf("tasks-1"), s.lit.map { it.uid })
             assertEquals(listOf("lobes-1"), s.lobes.map { it.uid })
-            assertEquals(listOf("plans-1"), s.plans.map { it.uid })
             assertEquals(emptyList<Task>(), s.snuffed)
             assertEquals(listOf("Work"), s.lobes.map { it.name })
-            assertEquals(listOf("plan"), s.plans.map { it.text })
+            // plans and day focus had no screen left: v18 drops them
+            db.openHelper.readableDatabase.query("SELECT name FROM sqlite_master WHERE name IN ('plans', 'day_focus', 'steps')").use { assertEquals(0, it.count) }
         } finally { db.close() }
-        assertEquals(0, shrine.list()!!.size) // backup had no photos
     }
 
     private suspend fun assertRejected(uri: Uri, message: String) {
@@ -210,10 +197,31 @@ class BackupTest {
             assertEquals(message, e.message)
             assertFalse(e.restartNeeded)
         }
-        assertEquals("Dream log", app.db.noteDao().get(1)!!.title) // live DB still open and untouched
-        assertEquals(1, app.db.taskDao().observeSnuffed().first().size)
-        assertArrayEquals(photo, File(shrine, "p.jpg").readBytes())
+        assertEquals("Dream log", app.db.note(1)!!.title) // live DB still open and untouched
+        assertEquals(1, app.db.snuffedTasks().size)
         assertFalse(File(app.noBackupFilesDir, "before-restore.zip").exists())
+    }
+
+    /** A backup from before 3.5.8 carries shrine/ photos: it restores, the photos are skipped, and its posts table is dropped by the migration. */
+    @Test
+    fun oldBackupWithGrimoirePhotosRestoresAndWritesNoShrineDir(): Unit = runBlocking {
+        helper.createDatabase("old15.db", 15).apply {
+            execSQL("INSERT INTO notes (id, title, content, updatedAt, position, uid, syncAt) VALUES (1, 'Dream log', 'x', 1700000000000, 0, 'notes-1', 1)")
+            execSQL("INSERT INTO posts (id, text, imagePath, videoPath, createdAt) VALUES (1, 'hello', 'p.jpg', NULL, 1700000002000)")
+            close()
+        }
+        seed()
+        restoreBackup(app, zip("old15.zip", mapOf(
+            "manifest.json" to manifest(15), "database.db" to app.getDatabasePath("old15.db").readBytes(),
+            "shrine/" to ByteArray(0), "shrine/p.jpg" to photo,
+        )))
+        val db = reopen()
+        try {
+            assertEquals(listOf("Dream log"), db.syncDao().notes().map { it.title })
+            db.openHelper.readableDatabase.query("SELECT name FROM sqlite_master WHERE name = 'posts'").use { assertEquals(0, it.count) }
+        } finally { db.close() }
+        assertFalse(shrine.exists())
+        assertFalse(File(app.noBackupFilesDir, "restore-staging").exists())
     }
 
     @Test

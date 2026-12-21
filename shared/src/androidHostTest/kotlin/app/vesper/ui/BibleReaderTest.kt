@@ -25,7 +25,7 @@ class BibleReaderTest {
     }
 
     @Test fun onlyTheFirstOccurrencePerChapterIsStyled() {
-        val f = firstSpans(listOf("God saw God.", "And God said; Cain"), setOf("God", "Cain"))
+        val f = firstKeyed(listOf("God saw God.", "And God said; Cain")) { enNameSpans(it, setOf("God", "Cain")) }
         assertEquals(listOf(setOf(0..2), setOf(14..17)), f)
     }
 

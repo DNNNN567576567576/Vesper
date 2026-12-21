@@ -92,7 +92,7 @@ class BrainWebTest {
             others.add("strip" to floatArrayOf(-150f / k, 24f, 150f / k, 24f + 25f / k).let(::dp))
             others.add("nerve" to floatArrayOf(-8f, 36f, 8f, SUN_Y - HEART_MID).let(::dp))
             others.add("heart" to floatArrayOf(SUN_X + HEART_BOX[0], SUN_Y + HEART_BOX[1], SUN_X + HEART_BOX[2], SUN_Y + HEART_BOX[3]).let(::dp))
-            val vw = 5 * NAME_CHAR_DP / 2f
+            val vw = 5 * 11f / 2f // "vault" at 20sp: 11 dp per letter
             others.add("vault" to floatArrayOf(SUN_X * k - vw, (SUN_Y + 12f) * k, SUN_X * k + vw, (SUN_Y + 12f) * k + LEARN_LABEL_H))
             val learn = listOf(dp(learnBrainBox(LEARN_AT)), dp(learnLabelBox(LEARN_AT, k)))
             val tasks = listOf(dp(learnBrainBox(TASKS_AT)), dp(learnLabelBox(TASKS_AT, k)))
